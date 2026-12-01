@@ -430,6 +430,8 @@ export type ApiEvent =
       session_id: string;
       provider?: string;
       model?: string;
+      /** `model` 是否在渠道自己的目录里。见 harness-api 的 `ModelInfo::model_known`。 */
+      model_known?: boolean;
       reasoning_effort?: string;
       auth_method?: string;
       account_label?: string;
