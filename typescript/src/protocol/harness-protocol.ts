@@ -346,6 +346,7 @@ export type ApiEvent =
       output: number;
       cache_read_input?: number;
       cache_creation_input?: number;
+      context_window?: number;
     }
   | {
       ev: "kv_cache_miss";
@@ -469,6 +470,21 @@ export type ApiEvent =
     }
   | { ev: "compacted"; session_id: string; message: string }
   | {
+      ev: "compaction";
+      session_id: string;
+      trigger: string;
+      pre_tokens?: number;
+      post_tokens?: number;
+      tokens_saved?: number;
+      duration_ms?: number;
+      messages_dropped?: number;
+      messages_compacted?: number;
+      summary_chars?: number;
+      active_messages?: number;
+      recovery_kind?: string;
+      recovery_count?: number;
+    }
+  | {
       ev: "session_renamed";
       session_id: string;
       title?: string;
@@ -511,6 +527,7 @@ export const KNOWN_EVENT_KINDS = [
   "background_progress",
   "background_tool_result",
   "compacted",
+  "compaction",
   "connection_phase",
   "credential_updated",
   "error",
