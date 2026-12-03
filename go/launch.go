@@ -116,6 +116,9 @@ type LaunchOptions struct {
 	Binary string
 	// Env 是传给实例的额外环境变量。
 	Env map[string]string
+	// Model 是此实例中新建会话默认使用的模型 id（或 `[<前缀>:]<模型>` 规格）。
+	// 透传为实例的 ZUNO_MODEL；单个 CreateSession(Options.Model) 优先。
+	Model string
 	// SwarmModel 是派生 swarm worker 的默认模型，除非每次派生时单独覆盖。
 	// 用 "inherit" 表示沿用协调者的模型和鉴权路由。
 	SwarmModel string
@@ -224,6 +227,9 @@ func Launch(ctx context.Context, options LaunchOptions) (*LaunchedInstance, erro
 	}
 	for k, v := range options.Env {
 		setEnv(k, v)
+	}
+	if strings.TrimSpace(options.Model) != "" {
+		setEnv("ZUNO_MODEL", options.Model)
 	}
 	if options.Filesystem != nil {
 		policy, err := json.Marshal(options.Filesystem)

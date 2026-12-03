@@ -371,3 +371,25 @@ test(
     fs.rmSync(sandbox, { recursive: true, force: true });
   },
 );
+
+test(
+  "launch model reaches the launched runtime and overrides the generic environment",
+  { skip: process.platform === "win32" },
+  async () => {
+    const { launchInstance } = await import("../dist/runtime/instance-launch.js");
+    const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "zuno-sdk-model-test-"));
+    const binary = path.join(sandbox, "capture-env");
+    const captured = path.join(sandbox, "model.txt");
+    fs.writeFileSync(binary, "#!/bin/sh\nprintf '%s' \"$ZUNO_MODEL\" > \"$CAPTURE_PATH\"\nexit 1\n", { mode: 0o700 });
+    await assert.rejects(() => launchInstance({
+      binary,
+      zunoHome: path.join(sandbox, "instance"),
+      inheritLogins: false,
+      startupTimeoutMs: 2000,
+      env: { CAPTURE_PATH: captured, ZUNO_MODEL: "unwanted-model" },
+      model: "openai:gpt-6",
+    }));
+    assert.equal(fs.readFileSync(captured, "utf8"), "openai:gpt-6");
+    fs.rmSync(sandbox, { recursive: true, force: true });
+  },
+);

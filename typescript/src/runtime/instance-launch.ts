@@ -181,6 +181,11 @@ export interface LaunchOptions {
   /** 传给实例的额外环境变量。 */
   env?: Record<string, string>
   /**
+   * 此实例中新建会话默认使用的模型 id（或 `[<前缀>:]<模型>` 规格）。
+   * 透传为实例的 `ZUNO_MODEL`；单个 `createSession({ model })` 优先。
+   */
+  model?: string
+  /**
    * 派生 swarm worker 的默认模型，除非每次派生时单独覆盖。
    * 用 `inherit` 表示沿用协调者的模型和鉴权路由。此设置优先于
    * `env.ZUNO_SWARM_MODEL`。
@@ -392,6 +397,9 @@ export async function launchInstance(options: LaunchOptions = {}): Promise<Launc
         // 私有子进程必须保持在启动它的二进制版本上。
         ZUNO_NO_AUTO_UPDATE: "1",
         ...options.env,
+        ...(options.model === undefined || options.model.trim() === ""
+          ? {}
+          : { ZUNO_MODEL: options.model }),
         ...(options.filesystem === undefined ? {} : {
           ZUNO_FILESYSTEM_POLICY: JSON.stringify(filesystemPolicyWire(options.filesystem)),
         }),
