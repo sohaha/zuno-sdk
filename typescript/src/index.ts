@@ -29,6 +29,7 @@ export {
   platformBinaryPackage,
   cachedBinaryVersion,
   binaryDownloadUrl,
+  zunoBinaryUsable,
 } from "./runtime/binary-installer.js";
 export { ZunoClient, unixSocketTransport } from "./client/harness-client.js";
 export type {

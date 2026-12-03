@@ -56,31 +56,88 @@ func binaryName() string {
 }
 
 func cachedBinaryPath() string {
-	home := UserZunoHome()
-	return filepath.Join(home, "sdk", platformKey(runtime.GOOS, runtime.GOARCH), binaryName())
+	return filepath.Join(cachedDir(), binaryName())
 }
 
-// CachedZunoBinary 返回已下载缓存的 zuno 路径（可执行才返回）。
+// cachedDir 是缓存的平台目录，与安装器同源：`~/.zuno/sdk/<platform>-<arch>/`。
+func cachedDir() string {
+	home := UserZunoHome()
+	return filepath.Join(home, "sdk", platformKey(runtime.GOOS, runtime.GOARCH))
+}
+
+// CachedZunoBinary 返回已下载缓存的 zuno 路径（可执行且 sidecar 齐全才返回）。
+//
+// 校验完整而不是只看可执行位：部分平台的发布包是「shell wrapper + zuno.bin」
+// 双文件，历史上只装 wrapper 的缓存永远能通过可执行位检查，却一启动就报
+// `exec: .../zuno.bin: no such file or directory`。这种残缺缓存必须回退到重新下载。
 func CachedZunoBinary() string {
 	p := cachedBinaryPath()
-	info, err := os.Stat(p)
-	if err != nil || info.IsDir() || info.Mode()&0o111 == 0 {
+	if err := BinaryUsable(p); err != nil {
 		return ""
 	}
 	return p
+}
+
+// BinaryUsable 校验一个候选 zuno 是否真的能启动。
+//
+// 只有两种失败会被判为不可用：不可执行，或 wrapper 引用了缺失的 zuno.bin。
+// 校验刻意宽松——不解析 ELF/Mach-O 头，也不执行二进制；缓存命中是热路径，
+// 这里只排除已知的残缺形状，其余交给真正的启动流程报错。
+func BinaryUsable(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("not a regular file")
+	}
+	if info.Size() == 0 || info.Mode()&0o111 == 0 {
+		return fmt.Errorf("not executable")
+	}
+	// 只有小体积文件才可能是 wrapper；真二进制动辄上百 MB，读尾巴没意义。
+	if info.Size() >= 64*1024 {
+		return nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	head := make([]byte, 512)
+	n, _ := f.Read(head)
+	_ = f.Close()
+	if n == 0 || !strings.HasPrefix(string(head[:n]), "#!") {
+		return nil
+	}
+	if !strings.Contains(string(head[:n]), "zuno.bin") {
+		return nil
+	}
+	sidecar := filepath.Join(filepath.Dir(path), "zuno.bin")
+	sideInfo, err := os.Stat(sidecar)
+	if err != nil {
+		return fmt.Errorf("wrapper requires missing sidecar %s", sidecar)
+	}
+	if !sideInfo.Mode().IsRegular() || sideInfo.Mode()&0o111 == 0 {
+		return fmt.Errorf("sidecar %s is not executable", sidecar)
+	}
+	return nil
 }
 
 // EnsureZunoBinary 确保 zuno 可用，必要时下载。
 // 顺序：ZUNO_BINARY → 下载缓存 → PATH → 发布服务器。
 func EnsureZunoBinary(ctx context.Context) (string, error) {
 	if v := zutil.Getenv("ZUNO_BINARY"); v != "" {
+		if err := BinaryUsable(v); err != nil {
+			return "", newError("download_failed", "ZUNO_BINARY 不可用："+err.Error())
+		}
 		return v, nil
 	}
 	if cached := CachedZunoBinary(); cached != "" {
 		return cached, nil
 	}
 	if path, err := exec.LookPath("zuno"); err == nil {
-		return path, nil
+		if BinaryUsable(path) == nil {
+			return path, nil
+		}
 	}
 	return downloadBinary(ctx)
 }
@@ -201,57 +258,102 @@ func downloadBinary(ctx context.Context) (string, error) {
 	}
 
 	extractDir := filepath.Join(tmpDir, "extract")
-	if err := extractZunoBinary(zipPath, extractDir, binaryName()); err != nil {
+	if err := extractZunoArchive(zipPath, extractDir); err != nil {
 		return "", err
 	}
 
-	destDir := filepath.Dir(cachedBinaryPath())
-	if err := os.MkdirAll(destDir, 0o755); err != nil {
-		return "", wrapError("download_failed", "无法创建缓存目录", err)
+	destDir := cachedDir()
+	if err := installZunoArchive(extractDir, destDir); err != nil {
+		return "", err
+	}
+	// 记录缓存版本，与 TS 端一致；失败不影响使用，排障时能看到装的是哪一版。
+	if err := os.WriteFile(filepath.Join(destDir, "version.txt"), []byte(manifest.Version+"\n"), 0o600); err != nil {
+		fmt.Fprintf(os.Stderr, "zuno-sdk: 无法记录缓存版本: %v\n", err)
 	}
 	dest := cachedBinaryPath()
-	if err := copyExecutable(filepath.Join(extractDir, binaryName()), dest); err != nil {
-		return "", wrapError("download_failed", "无法安装二进制", err)
+	if err := BinaryUsable(dest); err != nil {
+		return "", newError("download_failed",
+			"安装后的 "+binaryName()+" 不可用："+err.Error())
 	}
 	return dest, nil
 }
 
-// extractZunoBinary 从 zip 里解出单个二进制文件。
-func extractZunoBinary(zipPath, destDir, want string) error {
+// installZunoArchive 把解压目录里的**全部**文件安装进缓存目录。
+//
+// 只搬主二进制是历史 bug 的根源：linux-x64 的发布包是
+// 「zuno（shell wrapper）+ zuno.bin（真二进制）」双文件，wrapper 靠
+// `exec "$self_dir/zuno.bin"` 启动。只装 wrapper 会让缓存看起来可用
+// （可执行位存在），运行时才报找不到 sidecar。
+func installZunoArchive(srcDir, destDir string) error {
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
+		return wrapError("download_failed", "无法创建缓存目录", err)
+	}
+	entries, err := os.ReadDir(srcDir)
+	if err != nil {
+		return wrapError("download_failed", "无法读取解压目录", err)
+	}
+	installed := false
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		src := filepath.Join(srcDir, name)
+		if err := copyExecutable(src, filepath.Join(destDir, name)); err != nil {
+			return wrapError("download_failed", "无法安装 "+name, err)
+		}
+		installed = true
+	}
+	if !installed {
+		return newError("download_failed", "解压目录为空，无法安装")
+	}
+	return nil
+}
+
+// extractZunoArchive 把发布包里全部顶层文件解压到 destDir。
+//
+// 发布包只带主二进制时只解一个；部分平台（如 linux-x64）还会带 sidecar（zuno.bin、
+// vendored OpenSSL 等），全部一并解出，否则主二进制的 wrapper 会因找不到 sidecar
+// 而无法运行。
+func extractZunoArchive(zipPath, destDir string) error {
 	reader, err := zip.OpenReader(zipPath)
 	if err != nil {
 		return wrapError("download_failed", "下载的发布包不是有效的 zip", err)
 	}
 	defer reader.Close()
+	found := false
 	for _, file := range reader.File {
 		name := filepath.Base(file.Name)
-		if file.FileInfo().IsDir() || name != want {
+		if file.FileInfo().IsDir() || name == "" {
 			continue
 		}
+		found = true
 		if err := os.MkdirAll(destDir, 0o755); err != nil {
 			return wrapError("download_failed", "无法创建解压目录", err)
 		}
 		src, err := file.Open()
 		if err != nil {
-			return wrapError("download_failed", "无法读取 zip 条目", err)
+			return wrapError("download_failed", "无法读取 zip 条目 "+name, err)
 		}
 		dst, err := os.OpenFile(filepath.Join(destDir, name), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o755)
 		if err != nil {
 			src.Close()
-			return wrapError("download_failed", "无法写出二进制", err)
+			return wrapError("download_failed", "无法写出 "+name, err)
 		}
 		_, copyErr := io.Copy(dst, src)
 		closeErr := dst.Close()
 		src.Close()
 		if copyErr != nil {
-			return wrapError("download_failed", "解压失败", copyErr)
+			return wrapError("download_failed", "解压 "+name+" 失败", copyErr)
 		}
 		if closeErr != nil {
-			return wrapError("download_failed", "关闭二进制失败", closeErr)
+			return wrapError("download_failed", "关闭 "+name+" 失败", closeErr)
 		}
-		return nil
 	}
-	return newError("download_failed", "发布包里没有 "+want)
+	if !found {
+		return newError("download_failed", "发布包里没有可解压的文件")
+	}
+	return nil
 }
 
 func copyExecutable(source, destination string) error {

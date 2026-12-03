@@ -78,11 +78,31 @@ function targetDir(platform = process.platform, arch = process.arch): string {
 
 function cachedBinary(): string | undefined {
   const p = path.join(targetDir(), binaryName());
+  return zunoBinaryUsable(p) ? p : undefined;
+}
+
+/**
+ * 校验候选 zuno 是否真的能启动。
+ *
+ * 部分平台（linux-x64）的发布包是「shell wrapper + zuno.bin」双文件，wrapper 靠
+ * `exec "$self_dir/zuno.bin"` 启动。历史上只装 wrapper 的缓存也能通过 X_OK 检查，
+ * 却一启动就报找不到 sidecar；这种残缺缓存必须让位于重新下载。
+ */
+export function zunoBinaryUsable(p: string): boolean {
   try {
+    const info = fs.statSync(p);
+    if (!info.isFile()) return false;
     fs.accessSync(p, fs.constants.X_OK);
-    return p;
+    if (info.size >= 64 * 1024) return true;
+    const head = fs.readFileSync(p, { encoding: "utf8", flag: "r" }).slice(0, 512);
+    if (!head.startsWith("#!") || !head.includes("zuno.bin")) return true;
+    const sidecar = path.join(path.dirname(p), "zuno.bin");
+    const sideInfo = fs.statSync(sidecar);
+    if (!sideInfo.isFile()) return false;
+    fs.accessSync(sidecar, fs.constants.X_OK);
+    return true;
   } catch {
-    return undefined;
+    return false;
   }
 }
 
@@ -96,8 +116,7 @@ function legacyBundledBinary(): string | undefined {
       "bin",
       binaryName(),
     );
-    fs.accessSync(p, fs.constants.X_OK);
-    return p;
+    return zunoBinaryUsable(p) ? p : undefined;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "MODULE_NOT_FOUND" || code === "ENOENT" || code === "EACCES") {
