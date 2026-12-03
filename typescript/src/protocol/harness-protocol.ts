@@ -189,6 +189,7 @@ export type ApiRequest =
       disable_builtin_skills?: boolean;
       disable_global_skills?: boolean;
       role?: string;
+      model?: string;
     }
   | { req: "attach_session"; session_id: string }
   | { req: "fork_session"; session_id: string }

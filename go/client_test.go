@@ -333,3 +333,58 @@ func TestCreateSessionProviderChannel(t *testing.T) {
 	}
 	t.Fatal("没有捕获到 create_session 请求")
 }
+
+func TestCreateSessionModel(t *testing.T) {
+	h := newMockHarness(t)
+	client, err := Connect(context.Background(), ConnectOptions{SocketPath: socketPathOf(h)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	if _, err := client.CreateSession(context.Background(), CreateSessionOptions{
+		WorkingDir: ".",
+		Model:      "claude-opus-5",
+	}); err != nil {
+		t.Fatalf("CreateSession 失败: %v", err)
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, frame := range h.requests {
+		if frame["req"] != "create_session" {
+			continue
+		}
+		if frame["model"] != "claude-opus-5" {
+			t.Fatalf("create_session 缺少 model: %+v", frame)
+		}
+		return
+	}
+	t.Fatal("没有捕获到 create_session 请求")
+}
+
+func TestCreateSessionOmitsEmptyModel(t *testing.T) {
+	h := newMockHarness(t)
+	client, err := Connect(context.Background(), ConnectOptions{SocketPath: socketPathOf(h)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	if _, err := client.CreateSession(context.Background(), CreateSessionOptions{}); err != nil {
+		t.Fatalf("CreateSession 失败: %v", err)
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, frame := range h.requests {
+		if frame["req"] != "create_session" {
+			continue
+		}
+		if _, ok := frame["model"]; ok {
+			t.Fatalf("未指定模型时不应携带 model 字段: %+v", frame)
+		}
+		return
+	}
+	t.Fatal("没有捕获到 create_session 请求")
+}

@@ -154,6 +154,10 @@ export interface CreateSessionOptions {
   /** 创建期临时渠道（与 CLI `--channel-*` 同语义）：本会话绑定到这个一次性
    * 渠道而不是 daemon 默认 provider。仅新建会话生效。 */
   providerChannel?: ProviderChannelSpec;
+  /** 新建会话使用的模型 id（`listModels` 返回的 id，或可解析的
+   * `[<前缀>:]<模型>` 规格）。省略沿用运行时默认；仅新建会话生效。
+   * 与 `providerChannel` 同时给出时作为该渠道的默认模型。 */
+  model?: string;
   /** 创建期禁用编译期内置技能（`dev-mode` 等）。仅新建会话生效，
    * 用户与项目技能不受影响。 */
   disableBuiltinSkills?: boolean;
@@ -342,7 +346,7 @@ export class ZunoClient extends ClientCore {
   }
 
   async createSession(options?: string | CreateSessionOptions): Promise<SessionInfo> {
-    const { workingDir, systemPrompt, providerChannel, disableBuiltinSkills, disableGlobalSkills, role, tools, filesystem } =
+    const { workingDir, systemPrompt, providerChannel, model, disableBuiltinSkills, disableGlobalSkills, role, tools, filesystem } =
       typeof options === "string" ? { workingDir: options } : (options ?? {});
     if (filesystem !== undefined && !this.supports("filesystem_policy")) {
       throw new HarnessError("unsupported", "此运行时不支持 filesystem_policy，请更新 daemon 和 API bridge");
@@ -358,6 +362,7 @@ export class ZunoClient extends ClientCore {
         working_dir: workingDir,
         system_prompt: systemPrompt,
         ...(providerChannel !== undefined && { provider_channel: providerChannel }),
+        ...(model !== undefined && { model }),
         ...(disableBuiltinSkills !== undefined && disableBuiltinSkills && { disable_builtin_skills: true }),
         ...(disableGlobalSkills !== undefined && disableGlobalSkills && { disable_global_skills: true }),
         ...(role !== undefined && { role }),

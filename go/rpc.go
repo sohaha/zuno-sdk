@@ -89,6 +89,10 @@ type CreateSessionOptions struct {
 	// 本会话绑定到这个一次性渠道而不是 daemon 默认 provider。
 	// 仅新建会话生效。
 	ProviderChannel *ProviderChannelSpec
+	// Model 是新建会话使用的模型 id（来自 ListModels 的 id，或可解析的
+	// `[<前缀>:]<模型>` 规格）。空值沿用运行时默认；仅新建会话生效。
+	// 与 ProviderChannel 同时给出时作为该渠道的默认模型。
+	Model string
 	// DisableBuiltinSkills 创建期禁用编译期内置技能（dev-mode 等）。
 	// 仅新建会话生效，用户与项目技能不受影响。
 	DisableBuiltinSkills bool
@@ -122,6 +126,9 @@ func (c *Client) CreateSession(ctx context.Context, opts CreateSessionOptions) (
 	}
 	if opts.ProviderChannel != nil {
 		body["provider_channel"] = opts.ProviderChannel
+	}
+	if opts.Model != "" {
+		body["model"] = opts.Model
 	}
 	if opts.DisableBuiltinSkills {
 		body["disable_builtin_skills"] = true
