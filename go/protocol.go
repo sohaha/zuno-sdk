@@ -13,6 +13,7 @@ var KnownEventKinds = []string{
 	"background_progress",
 	"background_tool_result",
 	"compacted",
+	"compaction",
 	"connection_phase",
 	"credential_updated",
 	"error",
