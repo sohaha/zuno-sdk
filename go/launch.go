@@ -95,6 +95,16 @@ const (
 	WakeModeExternal WakeMode = "external"
 )
 
+// BinaryUpdatePolicy controls whether launch checks for the latest cached binary.
+type BinaryUpdatePolicy string
+
+const (
+	// BinaryUpdateNever keeps the current cached binary. This is the default.
+	BinaryUpdateNever BinaryUpdatePolicy = "never"
+	// BinaryUpdateLatest checks latest.json and downloads a newer binary when needed.
+	BinaryUpdateLatest BinaryUpdatePolicy = "latest"
+)
+
 // LaunchOptions 描述启动私有实例的参数。
 type LaunchOptions struct {
 	// Filesystem daemon 只读目录上限，优先于 Env 中的策略。
@@ -114,6 +124,11 @@ type LaunchOptions struct {
 	InheritLogins *bool
 	// Binary 是 zuno 二进制路径。默认为下载缓存的运行时，其次是 PATH 上的 zuno。
 	Binary string
+	// BinaryUpdate controls whether launch checks for a newer zuno binary before start.
+	// Default is BinaryUpdateNever. Only SDK-managed cached binaries are affected;
+	// explicit Binary or ZUNO_BINARY is not replaced. Private instances still start
+	// with --no-update and never self-update mid-run.
+	BinaryUpdate BinaryUpdatePolicy
 	// Env 是传给实例的额外环境变量。
 	Env map[string]string
 	// Model 是此实例中新建会话默认使用的模型 id（或 `[<前缀>:]<模型>` 规格）。
@@ -165,7 +180,9 @@ func Launch(ctx context.Context, options LaunchOptions) (*LaunchedInstance, erro
 	binary := options.Binary
 	if binary == "" {
 		var err error
-		binary, err = EnsureZunoBinary(ctx)
+		binary, err = EnsureZunoBinaryWithOptions(ctx, EnsureBinaryOptions{
+			BinaryUpdate: options.BinaryUpdate,
+		})
 		if err != nil {
 			return nil, err
 		}

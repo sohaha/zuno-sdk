@@ -134,14 +134,69 @@ export function bundledZunoBinary(): string | undefined {
 /**
  * 确保 zuno 可用，必要时下载。
  * 顺序：`ZUNO_BINARY` → 下载缓存 → 旧 npm 包 → 发布服务器。
+ *
+ * `binaryUpdate: "latest"` 时，跳过 `ZUNO_BINARY`/旧 npm 包短路，
+ * 检查发布清单版本与本地缓存是否一致，不一致则下载替换。
  */
-export async function ensureZunoBinary(): Promise<string> {
+export async function ensureZunoBinary(
+  options: { binaryUpdate?: BinaryUpdatePolicy } = {},
+): Promise<string> {
+  if (options.binaryUpdate === "latest") {
+    return ensureLatestBinary();
+  }
   return (
     process.env.ZUNO_BINARY ??
     cachedBinary() ??
     legacyBundledBinary() ??
     (await downloadBinary())
   );
+}
+
+async function ensureLatestBinary(): Promise<string> {
+  if (process.env.ZUNO_BINARY) return process.env.ZUNO_BINARY;
+  const target = releaseTarget();
+  if (!target) {
+    return (
+      cachedBinary() ??
+      legacyBundledBinary() ??
+      (await downloadBinary())
+    );
+  }
+  try {
+    const { manifest, manifestBase } = await fetchLatestManifest();
+    const pinned = process.env.ZUNO_VERSION?.replace(/^v/, "");
+    const asset = (manifest.assets ?? []).find(
+      (a) => a.target === target && (!pinned || a.name.includes(`-v${pinned}-`)),
+    );
+    if (!asset) {
+      throw new HarnessError(
+        "download_failed",
+        `latest.json 中没有 ${target} 的发布资产（版本 ${manifest.version}）`,
+      );
+    }
+    const current = cachedBinaryVersion();
+    const desired = pinned ?? manifest.version;
+    const existing = cachedBinary() ?? legacyBundledBinary();
+    if (existing && current === desired) return existing;
+    return await downloadBinary({ manifest, manifestBase, asset, version: desired });
+  } catch (error) {
+    const fallback = cachedBinary() ?? legacyBundledBinary();
+    if (fallback) return fallback;
+    throw error;
+  }
+}
+
+async function fetchLatestManifest(): Promise<{ manifest: Manifest; manifestBase: string }> {
+  const bases = releaseBases();
+  let lastError: unknown;
+  for (const base of bases) {
+    try {
+      return { manifest: await fetchJson(`${base}/latest.json`), manifestBase: base };
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError;
 }
 
 async function fetchJson(url: string): Promise<Manifest> {
@@ -192,37 +247,38 @@ function extractZip(zipPath: string, outDir: string): void {
 }
 
 /** 从发布服务器下载本平台的 zuno 二进制。 */
-async function downloadBinary(): Promise<string> {
+async function downloadBinary(resolved?: {
+  manifest: Manifest;
+  manifestBase: string;
+  asset: ManifestAsset;
+  version?: string;
+}): Promise<string> {
   const key = `${process.platform}-${process.arch}`;
   const target = releaseTarget();
   if (!target) {
     throw new HarnessError("download_failed", `不支持的平台组合 ${key}`);
   }
 
-  const bases = releaseBases();
-  let manifest: Manifest | undefined;
-  let manifestBase = bases[0];
-  let lastError: unknown;
-  for (const base of bases) {
-    try {
-      manifest = await fetchJson(`${base}/latest.json`);
-      manifestBase = base;
-      break;
-    } catch (error) {
-      lastError = error;
-    }
-  }
-  if (!manifest) throw lastError;
-
-  const pinned = process.env.ZUNO_VERSION?.replace(/^v/, "");
-  const asset = (manifest.assets ?? []).find(
-    (a) => a.target === target && (!pinned || a.name.includes(`-v${pinned}-`)),
-  );
-  if (!asset) {
-    throw new HarnessError(
-      "download_failed",
-      `latest.json 中没有 ${target} 的发布资产（版本 ${manifest.version}）`,
+  let manifest: Manifest;
+  let manifestBase: string;
+  let asset: ManifestAsset;
+  if (resolved) {
+    ({ manifest, manifestBase, asset } = resolved);
+  } else {
+    const fetched = await fetchLatestManifest();
+    manifest = fetched.manifest;
+    manifestBase = fetched.manifestBase;
+    const pinned = process.env.ZUNO_VERSION?.replace(/^v/, "");
+    const found = (manifest.assets ?? []).find(
+      (a) => a.target === target && (!pinned || a.name.includes(`-v${pinned}-`)),
     );
+    if (!found) {
+      throw new HarnessError(
+        "download_failed",
+        `latest.json 中没有 ${target} 的发布资产（版本 ${manifest.version}）`,
+      );
+    }
+    asset = found;
   }
 
   const dir = targetDir();
@@ -231,7 +287,7 @@ async function downloadBinary(): Promise<string> {
   const primaryUrl = asset.url ?? `${manifestBase}/${asset.name}`;
 
   const response = await fetchWithFallback(
-    [primaryUrl, ...bases.filter((b) => b !== manifestBase).map((b) => `${b}/${asset.name}`)],
+    [primaryUrl, ...releaseBases().filter((b) => b !== manifestBase).map((b) => `${b}/${asset.name}`)],
   );
   fs.writeFileSync(zipPath, Buffer.from(await response.arrayBuffer()));
 
@@ -255,7 +311,7 @@ async function downloadBinary(): Promise<string> {
     }
   }
   try {
-    fs.writeFileSync(path.join(dir, "version.txt"), `${manifest.version}\n`);
+    fs.writeFileSync(path.join(dir, "version.txt"), `${resolved?.version ?? manifest.version}\n`);
   } catch {
     // 版本记录失败不影响使用。
   }
@@ -284,6 +340,8 @@ async function fetchWithFallback(urls: string[]): Promise<Response> {
   }
   throw lastError;
 }
+
+export type BinaryUpdatePolicy = "never" | "latest";
 
 /** 缓存二进制的版本字符串（没有缓存时返回 `undefined`）。 */
 export function cachedBinaryVersion(): string | undefined {

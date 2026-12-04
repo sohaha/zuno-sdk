@@ -122,9 +122,24 @@ func BinaryUsable(path string) error {
 	return nil
 }
 
+// EnsureBinaryOptions controls binary resolution.
+type EnsureBinaryOptions struct {
+	BinaryUpdate BinaryUpdatePolicy
+}
+
 // EnsureZunoBinary 确保 zuno 可用，必要时下载。
 // 顺序：ZUNO_BINARY → 下载缓存 → PATH → 发布服务器。
 func EnsureZunoBinary(ctx context.Context) (string, error) {
+	return EnsureZunoBinaryWithOptions(ctx, EnsureBinaryOptions{})
+}
+
+// EnsureZunoBinaryWithOptions resolves a usable zuno binary. When
+// BinaryUpdateLatest is requested, it checks latest.json and replaces a stale
+// cached binary before launch. Explicit ZUNO_BINARY is never replaced.
+func EnsureZunoBinaryWithOptions(ctx context.Context, options EnsureBinaryOptions) (string, error) {
+	if options.BinaryUpdate == BinaryUpdateLatest {
+		return ensureLatestZunoBinary(ctx)
+	}
 	if v := zutil.Getenv("ZUNO_BINARY"); v != "" {
 		if err := BinaryUsable(v); err != nil {
 			return "", newError("download_failed", "ZUNO_BINARY 不可用："+err.Error())
@@ -183,42 +198,120 @@ func fetchManifest(ctx context.Context, url string) (*releaseManifest, error) {
 	return &manifest, nil
 }
 
+func cachedBinaryVersion() string {
+	data, err := os.ReadFile(filepath.Join(cachedDir(), "version.txt"))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
+}
+
+func ensureLatestZunoBinary(ctx context.Context) (string, error) {
+	if v := zutil.Getenv("ZUNO_BINARY"); v != "" {
+		if err := BinaryUsable(v); err != nil {
+			return "", newError("download_failed", "ZUNO_BINARY 不可用："+err.Error())
+		}
+		return v, nil
+	}
+	target := ReleaseTarget()
+	if target == "" {
+		if cached := CachedZunoBinary(); cached != "" {
+			return cached, nil
+		}
+		return downloadBinary(ctx)
+	}
+	manifest, manifestBase, err := fetchLatestManifest(ctx)
+	if err != nil {
+		if cached := CachedZunoBinary(); cached != "" {
+			return cached, nil
+		}
+		if path, lookErr := exec.LookPath("zuno"); lookErr == nil && BinaryUsable(path) == nil {
+			return path, nil
+		}
+		return "", err
+	}
+	asset, version, err := selectManifestAsset(manifest, target)
+	if err != nil {
+		return "", err
+	}
+	if cached := CachedZunoBinary(); cached != "" && cachedBinaryVersion() == version {
+		return cached, nil
+	}
+	bin, dlErr := downloadBinaryResolved(ctx, manifest, manifestBase, asset, version)
+	if dlErr == nil {
+		return bin, nil
+	}
+	if cached := CachedZunoBinary(); cached != "" {
+		return cached, nil
+	}
+	if path, lookErr := exec.LookPath("zuno"); lookErr == nil && BinaryUsable(path) == nil {
+		return path, nil
+	}
+	return "", dlErr
+}
+
+func fetchLatestManifest(ctx context.Context) (*releaseManifest, string, error) {
+	bases := releasesBases()
+	var lastErr error
+	for _, base := range bases {
+		manifest, err := fetchManifest(ctx, base+"/latest.json")
+		if err == nil {
+			return manifest, base, nil
+		}
+		lastErr = err
+	}
+	return nil, "", lastErr
+}
+
+func selectManifestAsset(manifest *releaseManifest, target string) (struct {
+	Target string `json:"target"`
+	Name   string `json:"name"`
+	URL    string `json:"url"`
+}, string, error) {
+	version := manifest.Version
+	if pinned := strings.TrimPrefix(zutil.Getenv("ZUNO_VERSION"), "v"); pinned != "" {
+		version = pinned
+	}
+	for _, asset := range manifest.Assets {
+		if asset.Target == target && (zutil.Getenv("ZUNO_VERSION") == "" || strings.Contains(asset.Name, "-v"+version+"-")) {
+			return asset, version, nil
+		}
+	}
+	return struct {
+		Target string `json:"target"`
+		Name   string `json:"name"`
+		URL    string `json:"url"`
+	}{}, "", newError("download_failed", "latest.json 中没有 "+target+" 的发布资产（版本 "+manifest.Version+"）")
+}
+
 func downloadBinary(ctx context.Context) (string, error) {
 	target := ReleaseTarget()
 	if target == "" {
 		return "", newError("download_failed", "不支持的平台："+runtime.GOOS+"-"+runtime.GOARCH)
 	}
-	version := zutil.Getenv("ZUNO_VERSION")
-	bases := releasesBases()
+	manifest, manifestBase, err := fetchLatestManifest(ctx)
+	if err != nil {
+		return "", err
+	}
+	asset, version, err := selectManifestAsset(manifest, target)
+	if err != nil {
+		return "", err
+	}
+	return downloadBinaryResolved(ctx, manifest, manifestBase, asset, version)
+}
 
-	var manifest *releaseManifest
-	manifestBase := bases[0]
-	var lastErr error
-	for _, base := range bases {
-		manifest, lastErr = fetchManifest(ctx, base+"/latest.json")
-		if lastErr == nil {
-			manifestBase = base
-			break
-		}
-	}
-	if manifest == nil {
-		return "", lastErr
-	}
-	if version != "" {
-		manifest.Version = version
-	}
-	url := ""
-	assetName := ""
-	for _, asset := range manifest.Assets {
-		if asset.Target == target {
-			url = asset.URL
-			assetName = asset.Name
-			break
-		}
-	}
+func downloadBinaryResolved(ctx context.Context, manifest *releaseManifest, manifestBase string, asset struct {
+	Target string `json:"target"`
+	Name   string `json:"name"`
+	URL    string `json:"url"`
+}, version string) (string, error) {
+	_ = ctx
+	_ = manifest
+	assetName := asset.Name
 	if assetName == "" {
-		assetName = "zuno-v" + manifest.Version + "-" + target + ".zip"
+		assetName = "zuno-v" + version + "-" + asset.Target + ".zip"
 	}
+	url := asset.URL
 	if url == "" {
 		url = manifestBase + "/" + assetName
 	}
@@ -234,7 +327,7 @@ func downloadBinary(ctx context.Context) (string, error) {
 	res, err := zhttp.Get(url)
 	if err != nil || res.StatusCode() != 200 {
 		// 静默回退：同一份资产在另一个发布源上重试一次。
-		for _, base := range bases {
+		for _, base := range releasesBases() {
 			fallback := base + "/" + assetName
 			if fallback == url {
 				continue
@@ -267,7 +360,7 @@ func downloadBinary(ctx context.Context) (string, error) {
 		return "", err
 	}
 	// 记录缓存版本，与 TS 端一致；失败不影响使用，排障时能看到装的是哪一版。
-	if err := os.WriteFile(filepath.Join(destDir, "version.txt"), []byte(manifest.Version+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(destDir, "version.txt"), []byte(version+"\n"), 0o600); err != nil {
 		fmt.Fprintf(os.Stderr, "zuno-sdk: 无法记录缓存版本: %v\n", err)
 	}
 	dest := cachedBinaryPath()

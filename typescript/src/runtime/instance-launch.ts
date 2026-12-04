@@ -178,6 +178,14 @@ export interface LaunchOptions {
   inheritLogins?: boolean
   /** zuno 二进制路径。默认为 npm 自带的运行时，其次是 `PATH` 上的 `zuno`。 */
   binary?: string
+  /**
+   * 启动前是否检查并下载最新版 zuno。默认 `"never"`。
+   *
+   * `"latest"` 会比对 `latest.json` 与本地缓存版本，不同则下载替换后再启动。
+   * 仅影响 SDK 管理的缓存二进制；显式 `binary` 或 `ZUNO_BINARY` 不受影响。
+   * 私有实例仍以 `--no-update` 启动，不会在运行中途自行换二进制。
+   */
+  binaryUpdate?: "never" | "latest"
   /** 传给实例的额外环境变量。 */
   env?: Record<string, string>
   /**
@@ -352,7 +360,9 @@ export function removeInstanceHomeForTest(home: string): void {
  * 启动私有 zuno 实例，待其 API socket 开始接受连接后返回。
  */
 export async function launchInstance(options: LaunchOptions = {}): Promise<LaunchedInstance> {
-  const binary = options.binary ?? (await ensureZunoBinary())
+  const binary = options.binary ?? (await ensureZunoBinary({
+    binaryUpdate: options.binaryUpdate,
+  }))
   const ephemeral = options.zunoHome === undefined
   const zunoHome =
     options.zunoHome ??
