@@ -388,3 +388,49 @@ func TestCreateSessionOmitsEmptyModel(t *testing.T) {
 	}
 	t.Fatal("没有捕获到 create_session 请求")
 }
+
+// 成功结果不能带 error 字段：服务端把该字段解成 Option<String>，收到空串会
+// 当成 Some("") 判定工具失败，错误链为空时最终显示成 "unknown error"。
+func TestToolResultOmitsEmptyError(t *testing.T) {
+	h := newMockHarness(t)
+	client, err := Connect(context.Background(), ConnectOptions{SocketPath: socketPathOf(h)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	if err := client.SubmitToolResult(context.Background(), "sess-1", "call-1", ToolResult{Output: "handled"}); err != nil {
+		t.Fatalf("SubmitToolResult 失败: %v", err)
+	}
+	frame := h.findRequest("tool_result")
+	if frame == nil {
+		t.Fatal("未提交 tool_result")
+	}
+	if _, ok := frame["error"]; ok {
+		t.Fatalf("成功结果不应带 error 字段: %+v", frame)
+	}
+	if frame["output"] != "handled" {
+		t.Fatalf("output 错误: %+v", frame)
+	}
+}
+
+// 失败结果必须带上 error，服务端靠它把工具判成失败。
+func TestToolResultKeepsError(t *testing.T) {
+	h := newMockHarness(t)
+	client, err := Connect(context.Background(), ConnectOptions{SocketPath: socketPathOf(h)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	if err := client.SubmitToolResult(context.Background(), "sess-1", "call-1", ToolResult{Error: "boom"}); err != nil {
+		t.Fatalf("SubmitToolResult 失败: %v", err)
+	}
+	frame := h.findRequest("tool_result")
+	if frame == nil {
+		t.Fatal("未提交 tool_result")
+	}
+	if frame["error"] != "boom" {
+		t.Fatalf("error 字段错误: %+v", frame)
+	}
+}

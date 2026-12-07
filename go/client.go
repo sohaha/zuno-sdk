@@ -362,14 +362,21 @@ func (c *Client) SocketPath() string { return c.socketPath }
 func (c *Client) ClientName() string { return c.clientName }
 
 // SubmitToolResult 是底层应答接口，供自行处理 tool_call 事件的应用使用。
+//
+// error 只在非空时上线：服务端把该字段解成 Option<String>，收到 "" 会当成
+// Some("") 而判定工具失败（错误链为空，最终显示成 "unknown error"）。
+// 成功结果必须整条省略这个字段，不能发空串。
 func (c *Client) SubmitToolResult(ctx context.Context, sessionID, callID string, result ToolResult) error {
-	_, err := c.expectReply(ctx, map[string]any{
+	body := map[string]any{
 		"req":        "tool_result",
 		"session_id": sessionID,
 		"call_id":    callID,
 		"output":     result.Output,
-		"error":      result.Error,
-	}, "ok")
+	}
+	if result.Error != "" {
+		body["error"] = result.Error
+	}
+	_, err := c.expectReply(ctx, body, "ok")
 	return err
 }
 

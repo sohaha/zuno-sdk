@@ -199,3 +199,15 @@ func (h *mockHarness) seenRequest(req string) bool {
 	}
 	return false
 }
+
+// findRequest 返回第一条 req 匹配的帧，找不到返回 nil。
+func (h *mockHarness) findRequest(req string) map[string]any {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, frame := range h.requests {
+		if frame["req"] == req {
+			return frame
+		}
+	}
+	return nil
+}
