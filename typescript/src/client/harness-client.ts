@@ -4,7 +4,7 @@
 
 import net from "node:net";
 import { apiSocketPath, transportEndpoint } from "../transport/socket-endpoint.js";
-import { launchInstance, type LaunchOptions, type LaunchedInstance } from "../runtime/instance-launch.js";
+import { launchInstance, type LaunchOptions, type OwnedInstance } from "../runtime/instance-launch.js";
 import { HarnessError } from "../utils/harness-error.js";
 import { prepareTools, type SessionToolsOptions, type ToolResult } from "../session/tool-callbacks.js";
 import { ClientCore, type Transport } from "./connection-core.js";
@@ -212,7 +212,14 @@ export interface RunStructuredOptions<T = unknown> extends RunOptions {
 export class ZunoClient extends ClientCore {
   private readonly configuringTools = new Set<string>();
   /** 当本客户端拥有一个私有实例时设置，`close()` 会将其停止。 */
-  private instance?: LaunchedInstance;
+  private instance?: OwnedInstance;
+  /**
+   * 本客户端启动或附着的实例 home。
+   *
+   * 与 `instance` 分开存：附着时 bridge 不归本客户端所有（`close()` 不能
+   * 停它），但 `instanceHome` 仍应告诉调用方这个 home 正在被用。
+   */
+  private attachedHome?: string;
 
   private constructor(
     transport: Transport,
@@ -223,9 +230,13 @@ export class ZunoClient extends ClientCore {
     super(transport, requestTimeoutMs, clientName, socketPath);
   }
 
-  /** 本客户端启动的实例的状态目录（如有）。 */
+  /**
+   * 本客户端启动或附着的实例的状态目录（如有）。
+   *
+   * 附着到既有实例时也有值：那个 home 确实在用，只是不归本客户端所有。
+   */
   get instanceHome(): string | undefined {
-    return this.instance?.zunoHome;
+    return this.instance?.zunoHome ?? this.attachedHome;
   }
 
   /**
@@ -252,7 +263,9 @@ export class ZunoClient extends ClientCore {
       }
       // 附着到既有实例时不挂 instance：那个 bridge 不归本客户端所有，
       // close() 不能把它停掉，否则同一个 home 上的其他会话会一起断。
-      if (!instance.attached) client.instance = instance;
+      // 但 home 仍要记下来，`instanceHome` 得如实回答。
+      if (instance.kind === "owned") client.instance = instance;
+      else client.attachedHome = instance.zunoHome;
       return client;
     } catch (error) {
       // 客户端始终没连上的已启动实例是一个占着临时目录的流浪 daemon，

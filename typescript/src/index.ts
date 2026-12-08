@@ -22,7 +22,13 @@ export {
   userZunoHome,
   userAppConfigDir,
 } from "./runtime/instance-launch.js";
-export type { LaunchOptions, LaunchedInstance } from "./runtime/instance-launch.js";
+export type {
+  LaunchOptions,
+  LaunchedInstance,
+  OwnedInstance,
+  AttachedInstance,
+  Instance,
+} from "./runtime/instance-launch.js";
 export {
   bundledZunoBinary,
   ensureZunoBinary,

@@ -248,19 +248,26 @@ export interface LaunchedInstance {
   socketPath: string
   /** 实例的 `ZUNO_HOME`。 */
   zunoHome: string
-  /**
-   * bridge 进程。附着到既有实例时为 `undefined`：那个 bridge 不是本进程
-   * 启动的，也不归本进程管。
-   */
-  process?: ChildProcess
-  /**
-   * 附着到既有实例时为 `true`。此时 `shutdown()` 不会停掉 bridge，
-   * 只断开本进程的连接：同一个 home 上的其他会话还在用它。
-   */
-  attached?: boolean
   /** 停止实例并清理它创建的一切。 */
   shutdown(): Promise<void>
 }
+
+/** 本进程启动的实例：`process` 一定在，`shutdown()` 会停掉它。 */
+export interface OwnedInstance extends LaunchedInstance {
+  kind: "owned"
+  process: ChildProcess
+}
+
+/**
+ * 附着到既有实例：bridge 不是本进程启动的，也不归本进程管。
+ *
+ * `shutdown()` 是空操作：同一个 home 上的其他会话还在用它。
+ */
+export interface AttachedInstance extends LaunchedInstance {
+  kind: "attached"
+}
+
+export type Instance = OwnedInstance | AttachedInstance
 
 /** 解析用户真实的 zuno home，忽略实例级覆盖。 */
 export function userZunoHome(): string {
@@ -393,7 +400,7 @@ export function removeInstanceHomeForTest(home: string): void {
 /**
  * 启动私有 zuno 实例，待其 API socket 开始接受连接后返回。
  */
-export async function launchInstance(options: LaunchOptions = {}): Promise<LaunchedInstance> {
+export async function launchInstance(options: LaunchOptions = {}): Promise<Instance> {
   const binary = options.binary ?? (await ensureZunoBinary({
     binaryUpdate: options.binaryUpdate,
     preferGlobalBinary: options.preferGlobalBinary,
@@ -426,7 +433,7 @@ export async function launchInstance(options: LaunchOptions = {}): Promise<Launc
     return {
       socketPath,
       zunoHome,
-      attached: true,
+      kind: "attached",
       // 不杀 bridge：它可能是别的会话正在用的那个。
       shutdown: async () => {},
     }
@@ -621,6 +628,7 @@ export async function launchInstance(options: LaunchOptions = {}): Promise<Launc
         return {
           socketPath,
           zunoHome,
+          kind: "owned",
           process: child,
           shutdown: async () => {
             process.removeListener("exit", reapOnExit)

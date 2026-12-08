@@ -423,8 +423,8 @@ test(
         startupTimeoutMs: 1500,
       });
 
-      assert.equal(instance.attached, true, "an existing instance must be attached to");
-      assert.equal(instance.process, undefined, "an attached instance owns no child process");
+      assert.equal(instance.kind, "attached", "an existing instance must be attached to");
+      assert.equal("process" in instance, false, "an attached instance owns no child process");
       assert.ok(fs.existsSync(socketPath), "a live socket must survive a concurrent launch");
       assert.equal(fs.statSync(socketPath).ino, inodeBefore, "the live socket must not be replaced");
 
@@ -525,8 +525,8 @@ test(
 
       assert.equal(instances.length, 6);
       for (const instance of instances) {
-        assert.equal(instance.attached, true, "every concurrent launch must attach");
-        assert.equal(instance.process, undefined, "an attached instance owns no child process");
+        assert.equal(instance.kind, "attached", "every concurrent launch must attach");
+        assert.equal("process" in instance, false, "an attached instance owns no child process");
       }
       assert.equal(fs.statSync(socketPath).ino, inodeBefore, "the live socket must not be replaced");
     } finally {
