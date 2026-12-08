@@ -186,6 +186,11 @@ export interface LaunchOptions {
    * 私有实例仍以 `--no-update` 启动，不会在运行中途自行换二进制。
    */
   binaryUpdate?: "never" | "latest"
+  /**
+   * 未显式配置 binary 时，是否优先使用 PATH 上可用的全局 zuno。
+   * 默认 `false`；开启后优先使用系统全局 zuno。显式 `binary` 或 `ZUNO_BINARY` 仍保持最高优先级。
+   */
+  preferGlobalBinary?: boolean
   /** 传给实例的额外环境变量。 */
   env?: Record<string, string>
   /**
@@ -362,6 +367,7 @@ export function removeInstanceHomeForTest(home: string): void {
 export async function launchInstance(options: LaunchOptions = {}): Promise<LaunchedInstance> {
   const binary = options.binary ?? (await ensureZunoBinary({
     binaryUpdate: options.binaryUpdate,
+    preferGlobalBinary: options.preferGlobalBinary,
   }))
   const ephemeral = options.zunoHome === undefined
   const zunoHome =

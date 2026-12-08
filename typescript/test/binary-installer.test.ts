@@ -131,7 +131,7 @@ test("binaryUpdate latest downloads newer cached binary", async (t) => {
   t.after(close);
   const restore = withEnv({ ZUNO_HOME: home, ZUNO_RELEASE_BASE: base, ZUNO_BINARY: undefined, ZUNO_VERSION: undefined });
   t.after(restore);
-  const bin = await ensureZunoBinary({ binaryUpdate: "latest" });
+  const bin = await ensureZunoBinary({ binaryUpdate: "latest", preferGlobalBinary: false });
   assert.equal(bin, path.join(home, "sdk", `${process.platform}-${process.arch}`, "zuno"));
   assert.equal(cachedBinaryVersion(), "1.2.3");
   assert.equal(zunoBinaryUsable(bin), true);
@@ -164,7 +164,119 @@ test("binaryUpdate latest reuses matching cache without download", async (t) => 
   t.after(() => new Promise<void>((r) => server.close(() => r())));
   const restore = withEnv({ ZUNO_HOME: home, ZUNO_RELEASE_BASE: `http://127.0.0.1:${(server.address() as any).port}`, ZUNO_BINARY: undefined, ZUNO_VERSION: undefined });
   t.after(restore);
-  const bin = await ensureZunoBinary({ binaryUpdate: "latest" });
+  const bin = await ensureZunoBinary({ binaryUpdate: "latest", preferGlobalBinary: false });
   assert.equal(bin, path.join(cacheDir, "zuno"));
   assert.equal(hits, 1);
+});
+
+test("binaryUpdate latest prefers global PATH when enabled", async (t) => {
+  if (process.platform === "win32") return;
+  const dir = sandbox(t);
+  const home = path.join(dir, "home");
+  const bindir = path.join(dir, "bin");
+  fs.mkdirSync(bindir, { recursive: true });
+  const globalBin = path.join(bindir, "zuno");
+  fs.writeFileSync(globalBin, Buffer.alloc(128 * 1024, 0x7f), { mode: 0o755 });
+  const cacheDir = path.join(home, "sdk", `${process.platform}-${process.arch}`);
+  fs.mkdirSync(cacheDir, { recursive: true });
+  fs.writeFileSync(path.join(cacheDir, "zuno"), Buffer.alloc(128 * 1024, 0x7f), { mode: 0o755 });
+  fs.writeFileSync(path.join(cacheDir, "version.txt"), "1.0.0\n");
+  let hits = 0;
+  const server = http.createServer((req, res) => { hits++; res.writeHead(404); res.end(); });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  t.after(() => new Promise<void>((r) => server.close(() => r())));
+  const restore = withEnv({ ZUNO_HOME: home, ZUNO_RELEASE_BASE: `http://127.0.0.1:${(server.address() as any).port}`, ZUNO_BINARY: undefined, ZUNO_VERSION: undefined, PATH: `${bindir}:${process.env.PATH ?? ""}` });
+  t.after(restore);
+  const bin = await ensureZunoBinary({ binaryUpdate: "latest", preferGlobalBinary: true });
+  assert.equal(bin, globalBin);
+  assert.equal(hits, 0);
+});
+
+test("uses cached binary by default when global exists (no explicit binary)", async (t) => {
+  if (process.platform === "win32") return;
+  const dir = sandbox(t);
+  const home = path.join(dir, "home");
+  const bindir = path.join(dir, "bin");
+  fs.mkdirSync(bindir, { recursive: true });
+  const globalBin = path.join(bindir, "zuno");
+  fs.writeFileSync(globalBin, Buffer.alloc(128 * 1024, 0x7f), { mode: 0o755 });
+  const cacheDir = path.join(home, "sdk", `${process.platform}-${process.arch}`);
+  fs.mkdirSync(cacheDir, { recursive: true });
+  const cacheBin = path.join(cacheDir, "zuno");
+  fs.writeFileSync(cacheBin, Buffer.alloc(128 * 1024, 0x7f), { mode: 0o755 });
+  const restore = withEnv({ ZUNO_HOME: home, ZUNO_BINARY: undefined, ZUNO_RELEASE_BASE: undefined, ZUNO_VERSION: undefined, PATH: `${bindir}:${process.env.PATH ?? ""}` });
+  t.after(restore);
+  const bin = await ensureZunoBinary();
+  assert.equal(bin, cacheBin);
+});
+
+test("can prefer cache over global when preferGlobalBinary is false", async (t) => {
+  if (process.platform === "win32") return;
+  const dir = sandbox(t);
+  const home = path.join(dir, "home");
+  const bindir = path.join(dir, "bin");
+  fs.mkdirSync(bindir, { recursive: true });
+  const globalBin = path.join(bindir, "zuno");
+  fs.writeFileSync(globalBin, Buffer.alloc(128 * 1024, 0x7f), { mode: 0o755 });
+  const cacheDir = path.join(home, "sdk", `${process.platform}-${process.arch}`);
+  fs.mkdirSync(cacheDir, { recursive: true });
+  const cacheBin = path.join(cacheDir, "zuno");
+  fs.writeFileSync(cacheBin, Buffer.alloc(128 * 1024, 0x7f), { mode: 0o755 });
+  const restore = withEnv({ ZUNO_HOME: home, ZUNO_BINARY: undefined, ZUNO_RELEASE_BASE: undefined, ZUNO_VERSION: undefined, PATH: `${bindir}:${process.env.PATH ?? ""}` });
+  t.after(restore);
+  const bin = await ensureZunoBinary({ preferGlobalBinary: false });
+  assert.equal(bin, cacheBin);
+});
+
+test("explicit ZUNO_BINARY wins over global PATH", async (t) => {
+  if (process.platform === "win32") return;
+  const dir = sandbox(t);
+  const bindir = path.join(dir, "bin");
+  fs.mkdirSync(bindir, { recursive: true });
+  const globalBin = path.join(bindir, "zuno");
+  fs.writeFileSync(globalBin, Buffer.alloc(128 * 1024, 0x7f), { mode: 0o755 });
+  const explicit = path.join(dir, "explicit-zuno");
+  fs.writeFileSync(explicit, Buffer.alloc(128 * 1024, 0x7f), { mode: 0o755 });
+  const restore = withEnv({ ZUNO_BINARY: explicit, ZUNO_HOME: path.join(dir, "home"), ZUNO_RELEASE_BASE: undefined, ZUNO_VERSION: undefined, PATH: `${bindir}:${process.env.PATH ?? ""}` });
+  t.after(restore);
+  const bin = await ensureZunoBinary();
+  assert.equal(bin, explicit);
+});
+
+test("download retries transient manifest and zip failures", async (t) => {
+  if (process.platform === "win32") return;
+  const dir = sandbox(t);
+  const home = path.join(dir, "home");
+  const zip = fakeZip({ zuno: Buffer.alloc(128 * 1024, 0x7f) });
+  let manifestHits = 0;
+  let zipHits = 0;
+  const server = http.createServer((req, res) => {
+    if (req.url === "/latest.json") {
+      manifestHits++;
+      if (manifestHits === 1) { res.writeHead(502); res.end(); return; }
+      const target = process.platform === "darwin"
+        ? (process.arch === "arm64" ? "aarch64-apple-darwin" : "x86_64-apple-darwin")
+        : process.platform === "linux"
+          ? (process.arch === "arm64" ? "aarch64-unknown-linux-gnu" : "x86_64-unknown-linux-gnu")
+          : (process.arch === "arm64" ? "aarch64-pc-windows-msvc" : "x86_64-pc-windows-msvc");
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ version: "9.9.9", assets: [{ target, name: "zuno.zip", url: `http://127.0.0.1:${(server.address() as any).port}/zuno.zip` }] }));
+      return;
+    }
+    if (req.url === "/zuno.zip") {
+      zipHits++;
+      if (zipHits === 1) { res.writeHead(503); res.end(); return; }
+      res.writeHead(200); res.end(zip); return;
+    }
+    res.writeHead(404); res.end();
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  t.after(() => new Promise<void>((r) => server.close(() => r())));
+  const restore = withEnv({ ZUNO_HOME: home, ZUNO_RELEASE_BASE: `http://127.0.0.1:${(server.address() as any).port}`, ZUNO_BINARY: undefined, ZUNO_VERSION: undefined, PATH: "/usr/bin:/bin" });
+  t.after(restore);
+  const bin = await ensureZunoBinary({ preferGlobalBinary: false });
+  assert.equal(bin, path.join(home, "sdk", `${process.platform}-${process.arch}`, "zuno"));
+  assert.equal(cachedBinaryVersion(), "9.9.9");
+  assert.ok(manifestHits >= 2);
+  assert.ok(zipHits >= 2);
 });

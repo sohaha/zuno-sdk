@@ -3,13 +3,16 @@ package zuno
 import (
 	"archive/zip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/sohaha/zlsgo/zfile"
 	"github.com/sohaha/zlsgo/zhttp"
@@ -125,6 +128,15 @@ func BinaryUsable(path string) error {
 // EnsureBinaryOptions controls binary resolution.
 type EnsureBinaryOptions struct {
 	BinaryUpdate BinaryUpdatePolicy
+	// PreferGlobalBinary controls whether a usable zuno from PATH is preferred
+	// over the SDK-downloaded cache when no explicit binary is configured.
+	// Default false. Enable it to prefer an already-installed global zuno.
+	// Explicit ZUNO_BINARY always wins.
+	PreferGlobalBinary bool
+}
+
+func (o EnsureBinaryOptions) preferGlobalBinary() bool {
+	return o.PreferGlobalBinary
 }
 
 // EnsureZunoBinary 确保 zuno 可用，必要时下载。
@@ -138,7 +150,7 @@ func EnsureZunoBinary(ctx context.Context) (string, error) {
 // cached binary before launch. Explicit ZUNO_BINARY is never replaced.
 func EnsureZunoBinaryWithOptions(ctx context.Context, options EnsureBinaryOptions) (string, error) {
 	if options.BinaryUpdate == BinaryUpdateLatest {
-		return ensureLatestZunoBinary(ctx)
+		return ensureLatestZunoBinary(ctx, options)
 	}
 	if v := zutil.Getenv("ZUNO_BINARY"); v != "" {
 		if err := BinaryUsable(v); err != nil {
@@ -146,15 +158,33 @@ func EnsureZunoBinaryWithOptions(ctx context.Context, options EnsureBinaryOption
 		}
 		return v, nil
 	}
-	if cached := CachedZunoBinary(); cached != "" {
-		return cached, nil
-	}
-	if path, err := exec.LookPath("zuno"); err == nil {
-		if BinaryUsable(path) == nil {
+	if options.preferGlobalBinary() {
+		if path := usableGlobalBinary(); path != "" {
+			return path, nil
+		}
+		if cached := CachedZunoBinary(); cached != "" {
+			return cached, nil
+		}
+	} else {
+		if cached := CachedZunoBinary(); cached != "" {
+			return cached, nil
+		}
+		if path := usableGlobalBinary(); path != "" {
 			return path, nil
 		}
 	}
 	return downloadBinary(ctx)
+}
+
+func usableGlobalBinary() string {
+	path, err := exec.LookPath(binaryName())
+	if err != nil {
+		return ""
+	}
+	if BinaryUsable(path) != nil {
+		return ""
+	}
+	return path
 }
 
 // 发布源基地址，按优先级排序：GitHub Releases 优先，releases.73zls.com
@@ -183,19 +213,72 @@ type releaseManifest struct {
 }
 
 func fetchManifest(ctx context.Context, url string) (*releaseManifest, error) {
-	res, err := zhttp.Get(url)
-	if err != nil {
-		return nil, wrapError("download_failed", "无法获取发布清单 "+url, err)
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, wrapError("download_failed", "无法获取发布清单 "+url, err)
+		}
+		res, err := zhttp.Get(url)
+		if err == nil && res.StatusCode() == 200 {
+			var manifest releaseManifest
+			if err := res.ToJSON(&manifest); err != nil {
+				return nil, wrapError("download_failed", "发布清单解析失败", err)
+			}
+			return &manifest, nil
+		}
+		if err != nil {
+			lastErr = wrapError("download_failed", "无法获取发布清单 "+url, err)
+		} else {
+			lastErr = newError("download_failed", fmt.Sprintf("无法获取发布清单 %s：HTTP %d", url, res.StatusCode()))
+		}
+		if attempt < 2 && isRetryableDownloadError(lastErr) {
+			if err := sleepWithContext(ctx, backoffDelay(attempt)); err != nil {
+				return nil, wrapError("download_failed", "无法获取发布清单 "+url, err)
+			}
+			continue
+		}
+		break
 	}
-	if code := res.StatusCode(); code != 200 {
-		return nil, newError("download_failed",
-			fmt.Sprintf("无法获取发布清单 %s：HTTP %d", url, code))
+	return nil, lastErr
+}
+
+func isRetryableDownloadError(err error) bool {
+	if err == nil {
+		return false
 	}
-	var manifest releaseManifest
-	if err := res.ToJSON(&manifest); err != nil {
-		return nil, wrapError("download_failed", "发布清单解析失败", err)
+	var ne net.Error
+	if errors.As(err, &ne) {
+		return true
 	}
-	return &manifest, nil
+	msg := strings.ToLower(err.Error())
+	for _, s := range []string{"timeout", "temporarily unavailable", "connection reset", "connection refused", "response body closed", "eof", "broken pipe", "http2", "stream error", "tls handshake", "503", "502", "504", "429"} {
+		if strings.Contains(msg, s) {
+			return true
+		}
+	}
+	return false
+}
+
+func backoffDelay(attempt int) time.Duration {
+	d := 250 * time.Millisecond
+	for i := 0; i < attempt; i++ {
+		d *= 2
+	}
+	if d > 2*time.Second {
+		d = 2 * time.Second
+	}
+	return d
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
 }
 
 func cachedBinaryVersion() string {
@@ -206,7 +289,7 @@ func cachedBinaryVersion() string {
 	return strings.TrimSpace(string(data))
 }
 
-func ensureLatestZunoBinary(ctx context.Context) (string, error) {
+func ensureLatestZunoBinary(ctx context.Context, options EnsureBinaryOptions) (string, error) {
 	if v := zutil.Getenv("ZUNO_BINARY"); v != "" {
 		if err := BinaryUsable(v); err != nil {
 			return "", newError("download_failed", "ZUNO_BINARY 不可用："+err.Error())
@@ -215,6 +298,11 @@ func ensureLatestZunoBinary(ctx context.Context) (string, error) {
 	}
 	target := ReleaseTarget()
 	if target == "" {
+		if options.preferGlobalBinary() {
+			if path := usableGlobalBinary(); path != "" {
+				return path, nil
+			}
+		}
 		if cached := CachedZunoBinary(); cached != "" {
 			return cached, nil
 		}
@@ -222,10 +310,15 @@ func ensureLatestZunoBinary(ctx context.Context) (string, error) {
 	}
 	manifest, manifestBase, err := fetchLatestManifest(ctx)
 	if err != nil {
+		if options.preferGlobalBinary() {
+			if path := usableGlobalBinary(); path != "" {
+				return path, nil
+			}
+		}
 		if cached := CachedZunoBinary(); cached != "" {
 			return cached, nil
 		}
-		if path, lookErr := exec.LookPath("zuno"); lookErr == nil && BinaryUsable(path) == nil {
+		if path := usableGlobalBinary(); path != "" {
 			return path, nil
 		}
 		return "", err
@@ -237,6 +330,11 @@ func ensureLatestZunoBinary(ctx context.Context) (string, error) {
 	if cached := CachedZunoBinary(); cached != "" && cachedBinaryVersion() == version {
 		return cached, nil
 	}
+	if options.preferGlobalBinary() {
+		if path := usableGlobalBinary(); path != "" {
+			return path, nil
+		}
+	}
 	bin, dlErr := downloadBinaryResolved(ctx, manifest, manifestBase, asset, version)
 	if dlErr == nil {
 		return bin, nil
@@ -244,7 +342,7 @@ func ensureLatestZunoBinary(ctx context.Context) (string, error) {
 	if cached := CachedZunoBinary(); cached != "" {
 		return cached, nil
 	}
-	if path, lookErr := exec.LookPath("zuno"); lookErr == nil && BinaryUsable(path) == nil {
+	if path := usableGlobalBinary(); path != "" {
 		return path, nil
 	}
 	return "", dlErr
@@ -305,7 +403,6 @@ func downloadBinaryResolved(ctx context.Context, manifest *releaseManifest, mani
 	Name   string `json:"name"`
 	URL    string `json:"url"`
 }, version string) (string, error) {
-	_ = ctx
 	_ = manifest
 	assetName := asset.Name
 	if assetName == "" {
@@ -324,30 +421,62 @@ func downloadBinaryResolved(ctx context.Context, manifest *releaseManifest, mani
 	defer os.RemoveAll(tmpDir)
 	zipPath := filepath.Join(tmpDir, "zuno.zip")
 
-	res, err := zhttp.Get(url)
-	if err != nil || res.StatusCode() != 200 {
-		// 静默回退：同一份资产在另一个发布源上重试一次。
-		for _, base := range releasesBases() {
-			fallback := base + "/" + assetName
-			if fallback == url {
-				continue
-			}
-			res, err = zhttp.Get(fallback)
-			if err == nil && res.StatusCode() == 200 {
-				url = fallback
-				break
-			}
+	// 按 URL 轮询并对瞬时网络错误重试。
+	urls := []string{url}
+	for _, base := range releasesBases() {
+		fallback := base + "/" + assetName
+		if fallback != url {
+			urls = append(urls, fallback)
 		}
 	}
-	if err != nil {
-		return "", wrapError("download_failed", "无法下载 "+url, err)
+	var lastErr error
+	downloaded := false
+	for ui, u := range urls {
+		for attempt := 0; attempt < 3; attempt++ {
+			if err := ctx.Err(); err != nil {
+				return "", wrapError("download_failed", "无法下载 "+u, err)
+			}
+			res, err := zhttp.Get(u)
+			if err == nil && res.StatusCode() == 200 {
+				if err := res.ToFile(zipPath); err != nil {
+					lastErr = wrapError("download_failed", "无法保存下载内容", err)
+					if attempt < 2 {
+						_ = os.Remove(zipPath)
+						if err := sleepWithContext(ctx, backoffDelay(attempt)); err != nil {
+							return "", wrapError("download_failed", "无法下载 "+u, err)
+						}
+						continue
+					}
+					break
+				}
+				url = u
+				downloaded = true
+				break
+			}
+			if err != nil {
+				lastErr = wrapError("download_failed", "无法下载 "+u, err)
+			} else {
+				lastErr = newError("download_failed", fmt.Sprintf("无法下载 %s：HTTP %d", u, res.StatusCode()))
+			}
+			if attempt < 2 && isRetryableDownloadError(lastErr) {
+				if err := sleepWithContext(ctx, backoffDelay(attempt)); err != nil {
+					return "", wrapError("download_failed", "无法下载 "+u, err)
+				}
+				continue
+			}
+			break
+		}
+		if downloaded {
+			break
+		}
+		// 当前 base 不可用，尝试下一个 base（静默回退）。
+		_ = ui
 	}
-	if code := res.StatusCode(); code != 200 {
-		return "", newError("download_failed",
-			fmt.Sprintf("无法下载 %s：HTTP %d", url, code))
-	}
-	if err := res.ToFile(zipPath); err != nil {
-		return "", wrapError("download_failed", "无法保存下载内容", err)
+	if !downloaded {
+		if lastErr == nil {
+			lastErr = newError("download_failed", "无法下载 "+url)
+		}
+		return "", lastErr
 	}
 
 	extractDir := filepath.Join(tmpDir, "extract")

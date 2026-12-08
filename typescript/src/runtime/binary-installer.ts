@@ -138,27 +138,65 @@ export function bundledZunoBinary(): string | undefined {
  * `binaryUpdate: "latest"` 时，跳过 `ZUNO_BINARY`/旧 npm 包短路，
  * 检查发布清单版本与本地缓存是否一致，不一致则下载替换。
  */
+export interface EnsureBinaryOptions {
+  binaryUpdate?: BinaryUpdatePolicy;
+  /**
+   * When no explicit binary is configured, prefer a usable `zuno` from PATH
+   * over the SDK cache. Default: false. Enable explicitly to prefer an
+   * already-installed global zuno. `ZUNO_BINARY` always wins.
+   */
+  preferGlobalBinary?: boolean;
+}
+
+function preferGlobalBinary(options: EnsureBinaryOptions): boolean {
+  return options.preferGlobalBinary === true;
+}
+
+function usableGlobalBinary(): string | undefined {
+  const name = binaryName();
+  const pathEnv = process.env.PATH ?? "";
+  for (const dir of pathEnv.split(path.delimiter).filter(Boolean)) {
+    const p = path.join(dir, name);
+    if (zunoBinaryUsable(p)) return p;
+  }
+  return undefined;
+}
+
 export async function ensureZunoBinary(
-  options: { binaryUpdate?: BinaryUpdatePolicy } = {},
+  options: EnsureBinaryOptions = {},
 ): Promise<string> {
   if (options.binaryUpdate === "latest") {
-    return ensureLatestBinary();
+    return ensureLatestBinary(options);
+  }
+  if (process.env.ZUNO_BINARY) return process.env.ZUNO_BINARY;
+  if (preferGlobalBinary(options)) {
+    return (
+      usableGlobalBinary() ??
+      cachedBinary() ??
+      legacyBundledBinary() ??
+      (await downloadBinary())
+    );
   }
   return (
-    process.env.ZUNO_BINARY ??
     cachedBinary() ??
+    usableGlobalBinary() ??
     legacyBundledBinary() ??
     (await downloadBinary())
   );
 }
 
-async function ensureLatestBinary(): Promise<string> {
+async function ensureLatestBinary(options: EnsureBinaryOptions): Promise<string> {
   if (process.env.ZUNO_BINARY) return process.env.ZUNO_BINARY;
+  if (preferGlobalBinary(options)) {
+    const global = usableGlobalBinary();
+    if (global) return global;
+  }
   const target = releaseTarget();
   if (!target) {
     return (
       cachedBinary() ??
       legacyBundledBinary() ??
+      usableGlobalBinary() ??
       (await downloadBinary())
     );
   }
@@ -180,7 +218,7 @@ async function ensureLatestBinary(): Promise<string> {
     if (existing && current === desired) return existing;
     return await downloadBinary({ manifest, manifestBase, asset, version: desired });
   } catch (error) {
-    const fallback = cachedBinary() ?? legacyBundledBinary();
+    const fallback = cachedBinary() ?? legacyBundledBinary() ?? usableGlobalBinary();
     if (fallback) return fallback;
     throw error;
   }
@@ -199,19 +237,59 @@ async function fetchLatestManifest(): Promise<{ manifest: Manifest; manifestBase
   throw lastError;
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+function isRetryableDownloadError(error: unknown): boolean {
+  const msg = ((error as Error)?.message ?? String(error)).toLowerCase();
+  return [
+    "timeout",
+    "temporarily unavailable",
+    "connection reset",
+    "connection refused",
+    "response body closed",
+    "eof",
+    "socket hang up",
+    "http2",
+    "stream error",
+    "tls handshake",
+    "fetch failed",
+    "network",
+    "aborted",
+  ].some((s) => msg.includes(s));
+}
+
 async function fetchJson(url: string): Promise<Manifest> {
-  const response = await fetch(url, { signal: AbortSignal.timeout(30_000) }).catch(
-    (e) => {
-      throw new HarnessError("download_failed", `无法获取发布清单 ${url}：${e.message}`);
-    },
-  );
-  if (!response.ok) {
-    throw new HarnessError(
-      "download_failed",
-      `无法获取发布清单 ${url}：HTTP ${response.status} ${response.statusText}`,
-    );
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+      if (response.ok) {
+        return (await response.json()) as Manifest;
+      }
+      const err = new HarnessError(
+        "download_failed",
+        `无法获取发布清单 ${url}：HTTP ${response.status} ${response.statusText}`,
+      );
+      lastError = err;
+      const retryable = [429, 502, 503, 504].includes(response.status);
+      if (attempt < 2 && retryable) {
+        await sleep(250 * 2 ** attempt);
+        continue;
+      }
+      throw err;
+    } catch (error) {
+      lastError = error;
+      if (attempt < 2 && isRetryableDownloadError(error)) {
+        await sleep(250 * 2 ** attempt);
+        continue;
+      }
+      if (error instanceof HarnessError) throw error;
+      throw new HarnessError("download_failed", `无法获取发布清单 ${url}：${(error as Error).message}`);
+    }
   }
-  return (await response.json()) as Manifest;
+  throw lastError instanceof Error ? lastError : new HarnessError("download_failed", `无法获取发布清单 ${url}`);
 }
 
 /** 最小 zip 解压：解析中央目录，解压所有顶层文件（store/deflate）。 */
@@ -318,24 +396,37 @@ async function downloadBinary(resolved?: {
   return bin;
 }
 
-/** 依次尝试下载 URL 列表，返回首个成功的响应（静默回退）。 */
+/** 依次尝试下载 URL 列表，返回首个成功的响应（静默回退 + 瞬时错误重试）。 */
 async function fetchWithFallback(urls: string[]): Promise<Response> {
   let lastError: unknown;
   for (const url of urls) {
-    try {
-      const response = await fetch(url, {
-        signal: AbortSignal.timeout(300_000),
-      });
-      if (response.ok) return response;
-      lastError = new HarnessError(
-        "download_failed",
-        `无法下载 ${url}：HTTP ${response.status} ${response.statusText}`,
-      );
-    } catch (error) {
-      lastError = new HarnessError(
-        "download_failed",
-        `无法下载 ${url}：${(error as Error).message}`,
-      );
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const response = await fetch(url, {
+          signal: AbortSignal.timeout(300_000),
+        });
+        if (response.ok) return response;
+        lastError = new HarnessError(
+          "download_failed",
+          `无法下载 ${url}：HTTP ${response.status} ${response.statusText}`,
+        );
+        const retryable = [429, 502, 503, 504].includes(response.status);
+        if (attempt < 2 && retryable) {
+          await sleep(250 * 2 ** attempt);
+          continue;
+        }
+        break;
+      } catch (error) {
+        lastError = new HarnessError(
+          "download_failed",
+          `无法下载 ${url}：${(error as Error).message}`,
+        );
+        if (attempt < 2 && isRetryableDownloadError(error)) {
+          await sleep(250 * 2 ** attempt);
+          continue;
+        }
+        break;
+      }
     }
   }
   throw lastError;

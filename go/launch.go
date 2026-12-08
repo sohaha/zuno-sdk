@@ -129,6 +129,11 @@ type LaunchOptions struct {
 	// explicit Binary or ZUNO_BINARY is not replaced. Private instances still start
 	// with --no-update and never self-update mid-run.
 	BinaryUpdate BinaryUpdatePolicy
+	// PreferGlobalBinary controls whether a usable zuno from PATH is preferred
+	// over the SDK-downloaded cache when no explicit binary is configured.
+	// Default false. Enable it to prefer an already-installed global zuno.
+	// Explicit Binary or ZUNO_BINARY always wins.
+	PreferGlobalBinary bool
 	// Env 是传给实例的额外环境变量。
 	Env map[string]string
 	// Model 是此实例中新建会话默认使用的模型 id（或 `[<前缀>:]<模型>` 规格）。
@@ -182,6 +187,7 @@ func Launch(ctx context.Context, options LaunchOptions) (*LaunchedInstance, erro
 		var err error
 		binary, err = EnsureZunoBinaryWithOptions(ctx, EnsureBinaryOptions{
 			BinaryUpdate: options.BinaryUpdate,
+			PreferGlobalBinary: options.PreferGlobalBinary,
 		})
 		if err != nil {
 			return nil, err
