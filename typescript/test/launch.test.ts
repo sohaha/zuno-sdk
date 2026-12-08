@@ -439,7 +439,7 @@ test(
 );
 
 test(
-  "a stale socket file with no listener is still cleaned up",
+  "a stale socket file is left for the bridge to clean up, not unlinked by the SDK",
   { skip: process.platform === "win32" },
   async () => {
     const { launchInstance } = await import("../dist/runtime/instance-launch.js");
@@ -477,9 +477,60 @@ test(
         }),
       );
 
-      assert.equal(fs.existsSync(socketPath), false, "a stale socket must be cleaned up");
+      // SDK 不再 unlink：探测和 unlink 之间有窗口，并发时可能删掉别人刚
+      // bind 的路径。清理交给 bridge，它在 flock 内先拿锁再 unlink。
+      assert.ok(
+        fs.existsSync(socketPath),
+        "the SDK must not unlink the socket; the bridge owns that cleanup",
+      );
     } finally {
       listener.kill("SIGKILL");
+      fs.rmSync(sandbox, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "six concurrent launches on one home all attach to the same instance",
+  { skip: process.platform === "win32" },
+  async () => {
+    const { launchInstance } = await import("../dist/runtime/instance-launch.js");
+    const net = await import("node:net");
+    const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "zuno-sdk-concurrent-test-"));
+    const instanceHome = path.join(sandbox, "instance");
+    const runtimeDir = path.join(instanceHome, "run");
+    fs.mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
+    const socketPath = path.join(runtimeDir, "zuno-api.sock");
+
+    // 一个活着的 bridge 已经占着这个 home。
+    const server = net.createServer((socket) => socket.destroy());
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    try {
+      const inodeBefore = fs.statSync(socketPath).ino;
+      const binary = path.join(sandbox, "noop");
+      fs.writeFileSync(binary, "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+
+      // 6 路并发：全部必须成功附着，一个都不能失败。
+      // 上一版把「已有活监听者」当错误抛出，实测 6 路只有 2 路成功。
+      const instances = await Promise.all(
+        Array.from({ length: 6 }, () =>
+          launchInstance({
+            binary,
+            zunoHome: instanceHome,
+            inheritLogins: false,
+            startupTimeoutMs: 1500,
+          }),
+        ),
+      );
+
+      assert.equal(instances.length, 6);
+      for (const instance of instances) {
+        assert.equal(instance.attached, true, "every concurrent launch must attach");
+        assert.equal(instance.process, undefined, "an attached instance owns no child process");
+      }
+      assert.equal(fs.statSync(socketPath).ino, inodeBefore, "the live socket must not be replaced");
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
       fs.rmSync(sandbox, { recursive: true, force: true });
     }
   },

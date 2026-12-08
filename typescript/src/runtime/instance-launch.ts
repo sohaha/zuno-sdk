@@ -613,19 +613,20 @@ export async function launchInstance(options: LaunchOptions = {}): Promise<Launc
       )
     }
     if (fs.existsSync(socketPath)) {
-      // socket 出现不等于*我们*启动成功：并发 launch 同一个 home 时，
-      // 别人的 socket 也会让这里为真。等一小段确认子进程没被 Rust 侧的
-      // 单实例锁拒绝退出，再当成功返回。
-      await new Promise((resolve) => setTimeout(resolve, 150))
-      if (exited) continue
-      return {
-        socketPath,
-        zunoHome,
-        process: child,
-        shutdown: async () => {
-          process.removeListener("exit", reapOnExit)
-          await shutdown()
-        },
+      // socket 文件存在不等于启动成功：残留的 socket 文件（上一个 bridge
+      // 被 SIGKILL 后留下的）也会让这里为真，而它上面没人监听。必须真的
+      // 能连上才算数，否则 launch() 会对着一个死路径返回，第一个请求
+      // 就以 ECONNREFUSED 失败。
+      if (await hasLiveListener(socketPath)) {
+        return {
+          socketPath,
+          zunoHome,
+          process: child,
+          shutdown: async () => {
+            process.removeListener("exit", reapOnExit)
+            await shutdown()
+          },
+        }
       }
     }
     await new Promise((resolve) => setTimeout(resolve, 50))
