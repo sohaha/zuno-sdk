@@ -250,11 +250,13 @@ export class ZunoClient extends ClientCore {
         client.close();
         throw new HarnessError("unsupported", "此运行时不支持 filesystem_policy，拒绝启动不受限实例");
       }
-      client.instance = instance;
+      // 附着到既有实例时不挂 instance：那个 bridge 不归本客户端所有，
+      // close() 不能把它停掉，否则同一个 home 上的其他会话会一起断。
+      if (!instance.attached) client.instance = instance;
       return client;
     } catch (error) {
       // 客户端始终没连上的已启动实例是一个占着临时目录的流浪 daemon，
-      // 重新抛出前先拆掉它。
+      // 重新抛出前先拆掉它。附着的情况不归我们管，shutdown 是空操作。
       await instance.shutdown();
       throw error;
     }

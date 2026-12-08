@@ -248,8 +248,16 @@ export interface LaunchedInstance {
   socketPath: string
   /** 实例的 `ZUNO_HOME`。 */
   zunoHome: string
-  /** bridge 进程。 */
-  process: ChildProcess
+  /**
+   * bridge 进程。附着到既有实例时为 `undefined`：那个 bridge 不是本进程
+   * 启动的，也不归本进程管。
+   */
+  process?: ChildProcess
+  /**
+   * 附着到既有实例时为 `true`。此时 `shutdown()` 不会停掉 bridge，
+   * 只断开本进程的连接：同一个 home 上的其他会话还在用它。
+   */
+  attached?: boolean
   /** 停止实例并清理它创建的一切。 */
   shutdown(): Promise<void>
 }
@@ -412,14 +420,17 @@ export async function launchInstance(options: LaunchOptions = {}): Promise<Launc
   // 同一个路径，客户端随机连上不同代，daemon 往无人读取的连接写历史，
   // 30s 写超时后断连）。
   //
-  // 所以先探测：有活监听者就说明这个 home 已经被占，直接报错让调用方
-  // 换个 home；没有才当残留清掉。
+  // 所以先探测：有活监听者就说明这个 home 上已经有一个实例，直接附着
+  // 上去，而不是再起一个。显式传入 `zunoHome` 的调用方（zova 这类宿主）
+  // 本来就是多个会话共享一个 home，并发 launch 必须都落到同一个 bridge。
   if (await hasLiveListener(socketPath)) {
-    throw new HarnessError(
-      "instance_home_in_use",
-      `实例 home 已被占用：${socketPath} 上已有活着的 zuno 在监听。` +
-        "同一个 home 不能跑两个实例，请换一个 zunoHome。",
-    )
+    return {
+      socketPath,
+      zunoHome,
+      attached: true,
+      // 不杀 bridge：它可能是别的会话正在用的那个。
+      shutdown: async () => {},
+    }
   }
   for (const stale of ["zuno-api.sock", "zuno.sock", "zuno-debug.sock", "zuno.sock.hash"]) {
     try {

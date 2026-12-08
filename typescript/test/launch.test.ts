@@ -395,7 +395,7 @@ test(
 );
 
 test(
-  "a live listener on the socket path is never unlinked by a concurrent launch",
+  "a live listener on the socket path is attached to, never unlinked",
   { skip: process.platform === "win32" },
   async () => {
     const { launchInstance } = await import("../dist/runtime/instance-launch.js");
@@ -414,18 +414,23 @@ test(
       const binary = path.join(sandbox, "noop");
       fs.writeFileSync(binary, "#!/bin/sh\nexit 1\n", { mode: 0o700 });
 
-      // 这次 launch 必然失败（假二进制），但它在失败前不该动别人的 socket。
-      await assert.rejects(() =>
-        launchInstance({
-          binary,
-          zunoHome: instanceHome,
-          inheritLogins: false,
-          startupTimeoutMs: 1500,
-        }),
-      );
+      // 并发 launch 同一个 home 必须附着到既有实例，而不是删掉它的 socket
+      // 再起一个（那会让前一个 bridge 的客户端全部失联）。
+      const instance = await launchInstance({
+        binary,
+        zunoHome: instanceHome,
+        inheritLogins: false,
+        startupTimeoutMs: 1500,
+      });
 
+      assert.equal(instance.attached, true, "an existing instance must be attached to");
+      assert.equal(instance.process, undefined, "an attached instance owns no child process");
       assert.ok(fs.existsSync(socketPath), "a live socket must survive a concurrent launch");
       assert.equal(fs.statSync(socketPath).ino, inodeBefore, "the live socket must not be replaced");
+
+      // 附着方的 shutdown 不能停掉别人的 bridge。
+      await instance.shutdown();
+      assert.ok(fs.existsSync(socketPath), "shutdown of an attached instance must not stop the bridge");
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       fs.rmSync(sandbox, { recursive: true, force: true });
