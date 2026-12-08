@@ -12,6 +12,7 @@
 
 import { spawn, type ChildProcess } from "node:child_process"
 import fs from "node:fs"
+import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { HarnessError } from "../utils/harness-error.js"
@@ -43,6 +44,26 @@ const CREDENTIAL_FILES = [
   "google_credentials.json",
   "config.toml",
 ]
+
+/**
+ * socket 路径上是否已经有活着的监听者。
+ *
+ * 只做一次 connect：能连上就是活的（哪怕对方随后就关），ECONNREFUSED /
+ * ENOENT 就是残留。这里不能用 stat 判断，socket 文件在进程死后依然存在。
+ */
+function hasLiveListener(socketPath: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = net.connect(socketPath)
+    const done = (alive: boolean) => {
+      socket.removeAllListeners()
+      socket.destroy()
+      resolve(alive)
+    }
+    socket.once("connect", () => done(true))
+    socket.once("error", () => done(false))
+    socket.setTimeout(500, () => done(false))
+  })
+}
 
 /**
  * 必须与用户的 home *共享*而非复制的凭据。
@@ -385,8 +406,21 @@ export async function launchInstance(options: LaunchOptions = {}): Promise<Launc
   // 复用的 `zunoHome` 里可能还留着上一次运行的 socket 文件。启动循环
   // 等的是 API socket *出现*，残留的 socket 会让 launch() 对着一个
   // 没人监听的路径立即返回，然后第一个请求就以 ECONNREFUSED 失败。
-  // 清掉它们是安全的：这个 home 上若还有活实例，就意味着两个 daemon
-  // 共享一个状态目录，这本来就不被支持。
+  //
+  // 但**不能无条件删**：并发启动时，另一个 launch 可能刚 bind 好这个路径，
+  // 删掉它会让那个 bridge 的客户端全部失联（实测：两个 bridge 同时监听
+  // 同一个路径，客户端随机连上不同代，daemon 往无人读取的连接写历史，
+  // 30s 写超时后断连）。
+  //
+  // 所以先探测：有活监听者就说明这个 home 已经被占，直接报错让调用方
+  // 换个 home；没有才当残留清掉。
+  if (await hasLiveListener(socketPath)) {
+    throw new HarnessError(
+      "instance_home_in_use",
+      `实例 home 已被占用：${socketPath} 上已有活着的 zuno 在监听。` +
+        "同一个 home 不能跑两个实例，请换一个 zunoHome。",
+    )
+  }
   for (const stale of ["zuno-api.sock", "zuno.sock", "zuno-debug.sock", "zuno.sock.hash"]) {
     try {
       fs.unlinkSync(path.join(runtimeDir, stale))
@@ -576,6 +610,11 @@ export async function launchInstance(options: LaunchOptions = {}): Promise<Launc
       )
     }
     if (fs.existsSync(socketPath)) {
+      // socket 出现不等于*我们*启动成功：并发 launch 同一个 home 时，
+      // 别人的 socket 也会让这里为真。等一小段确认子进程没被 Rust 侧的
+      // 单实例锁拒绝退出，再当成功返回。
+      await new Promise((resolve) => setTimeout(resolve, 150))
+      if (exited) continue
       return {
         socketPath,
         zunoHome,

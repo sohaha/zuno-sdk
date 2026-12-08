@@ -116,6 +116,7 @@ console.log(result.data.summary);
 | `disconnected` | 连接已关闭，或写入失败 |
 | `handshake_failed` | 握手回复不符合协议 |
 | `invalid_instance_home` | `zunoHome` 指向不安全或不可用的路径 |
+| `instance_home_in_use` | 该 `zunoHome` 上已有活着的实例在监听，不能重复启动 |
 | `invalid_request` | 调用参数不合法（例如 `maxRetries` 为负数） |
 | `startup_failed` | 私有实例启动失败或提前退出 |
 | `startup_timeout` | 等待私有实例就绪超时 |

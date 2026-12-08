@@ -393,3 +393,89 @@ test(
     fs.rmSync(sandbox, { recursive: true, force: true });
   },
 );
+
+test(
+  "a live listener on the socket path is never unlinked by a concurrent launch",
+  { skip: process.platform === "win32" },
+  async () => {
+    const { launchInstance } = await import("../dist/runtime/instance-launch.js");
+    const net = await import("node:net");
+    const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "zuno-sdk-live-socket-test-"));
+    const instanceHome = path.join(sandbox, "instance");
+    const runtimeDir = path.join(instanceHome, "run");
+    fs.mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
+    const socketPath = path.join(runtimeDir, "zuno-api.sock");
+
+    // 模拟"另一个 launch 已经 bind 好这个路径"：真的起一个监听者。
+    const server = net.createServer((socket) => socket.destroy());
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    try {
+      const inodeBefore = fs.statSync(socketPath).ino;
+      const binary = path.join(sandbox, "noop");
+      fs.writeFileSync(binary, "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+
+      // 这次 launch 必然失败（假二进制），但它在失败前不该动别人的 socket。
+      await assert.rejects(() =>
+        launchInstance({
+          binary,
+          zunoHome: instanceHome,
+          inheritLogins: false,
+          startupTimeoutMs: 1500,
+        }),
+      );
+
+      assert.ok(fs.existsSync(socketPath), "a live socket must survive a concurrent launch");
+      assert.equal(fs.statSync(socketPath).ino, inodeBefore, "the live socket must not be replaced");
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(sandbox, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "a stale socket file with no listener is still cleaned up",
+  { skip: process.platform === "win32" },
+  async () => {
+    const { launchInstance } = await import("../dist/runtime/instance-launch.js");
+    const { spawn } = await import("node:child_process");
+    const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "zuno-sdk-stale-socket-test-"));
+    const instanceHome = path.join(sandbox, "instance");
+    const runtimeDir = path.join(instanceHome, "run");
+    fs.mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
+    const socketPath = path.join(runtimeDir, "zuno-api.sock");
+
+    // 造一个真正的残留 socket：让子进程 bind 后 SIGKILL 掉，它来不及 unlink。
+    // 用 server.close() 造不出来，Node 会顺手把 socket 文件删掉。
+    const listener = spawn(
+      process.execPath,
+      ["-e", `require("net").createServer().listen(${JSON.stringify(socketPath)}, () => console.log("ready"))`],
+      { stdio: ["ignore", "pipe", "ignore"] },
+    );
+    try {
+      await new Promise<void>((resolve, reject) => {
+        listener.stdout!.once("data", () => resolve());
+        listener.once("exit", () => reject(new Error("listener died before binding")));
+      });
+      listener.kill("SIGKILL");
+      await new Promise<void>((resolve) => listener.once("exit", () => resolve()));
+      assert.ok(fs.existsSync(socketPath), "precondition: the stale socket file exists");
+
+      const binary = path.join(sandbox, "noop");
+      fs.writeFileSync(binary, "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+      await assert.rejects(() =>
+        launchInstance({
+          binary,
+          zunoHome: instanceHome,
+          inheritLogins: false,
+          startupTimeoutMs: 1500,
+        }),
+      );
+
+      assert.equal(fs.existsSync(socketPath), false, "a stale socket must be cleaned up");
+    } finally {
+      listener.kill("SIGKILL");
+      fs.rmSync(sandbox, { recursive: true, force: true });
+    }
+  },
+);
