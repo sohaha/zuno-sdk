@@ -415,14 +415,13 @@ export async function launchInstance(options: LaunchOptions = {}): Promise<Launc
   // 等的是 API socket *出现*，残留的 socket 会让 launch() 对着一个
   // 没人监听的路径立即返回，然后第一个请求就以 ECONNREFUSED 失败。
   //
-  // 但**不能无条件删**：并发启动时，另一个 launch 可能刚 bind 好这个路径，
-  // 删掉它会让那个 bridge 的客户端全部失联（实测：两个 bridge 同时监听
-  // 同一个路径，客户端随机连上不同代，daemon 往无人读取的连接写历史，
-  // 30s 写超时后断连）。
+  // 但**不能在这里删**：探测和 unlink 之间有窗口，并发启动时另一个
+  // launch 可能刚好在这个窗口里 bind 成功，删掉它会让那个 bridge 的
+  // 客户端全部失联（实测：两个 bridge 同时监听同一个路径，客户端随机
+  // 连上不同代，daemon 往无人读取的连接写历史，30s 写超时后断连）。
   //
-  // 所以先探测：有活监听者就说明这个 home 上已经有一个实例，直接附着
-  // 上去，而不是再起一个。显式传入 `zunoHome` 的调用方（zova 这类宿主）
-  // 本来就是多个会话共享一个 home，并发 launch 必须都落到同一个 bridge。
+  // 清理交给 bridge 自己做：它在 flock 内先拿锁再 unlink，那个顺序是
+  // 原子的。这里只负责判断“已有实例就附着”。
   if (await hasLiveListener(socketPath)) {
     return {
       socketPath,
@@ -430,13 +429,6 @@ export async function launchInstance(options: LaunchOptions = {}): Promise<Launc
       attached: true,
       // 不杀 bridge：它可能是别的会话正在用的那个。
       shutdown: async () => {},
-    }
-  }
-  for (const stale of ["zuno-api.sock", "zuno.sock", "zuno-debug.sock", "zuno.sock.hash"]) {
-    try {
-      fs.unlinkSync(path.join(runtimeDir, stale))
-    } catch {
-      // 不存在，这是新 home 的正常情况。
     }
   }
 
