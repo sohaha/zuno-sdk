@@ -1131,16 +1131,29 @@ export class ZunoClient extends ClientCore {
   }
 
   /**
+   * 断开连接，但**不停**本客户端启动的实例。
+   *
+   * 嵌入方常常一个实例配多条连接（zuno 一条连接同一时刻只服务一个会话）：
+   * 关一条连接不该把同一个 home 上其他会话一起打断。实例仍归本客户端所有，
+   * 进程退出时由 exit 兜底回收，或稍后调 {@link close} 真停掉它。
+   */
+  closeConnection(): Promise<void> {
+    this.toolCallbacks.close();
+    this.transport.close();
+    return Promise.resolve();
+  }
+
+  /**
    * 断开连接；如果本客户端启动过实例，同时停止它。
    *
    * 返回 promise 以便等待已启动实例完全停止；对普通的 `connect()`
-   * 客户端它会立即完成，可以忽略。
+   * 客户端它会立即完成，可以忽略。只想关连接（实例还要继续服务别的
+   * 会话）请用 {@link closeConnection}。
    */
   close(): Promise<void> {
-    this.toolCallbacks.close();
-    this.transport.close();
     const instance = this.instance;
     this.instance = undefined;
+    void this.closeConnection();
     return instance ? instance.shutdown() : Promise.resolve();
   }
 }

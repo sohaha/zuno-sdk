@@ -66,6 +66,23 @@ function hasLiveListener(socketPath: string): Promise<boolean> {
 }
 
 /**
+ * bridge 单实例锁的路径，与 Rust 侧 `api_socket.with_extension("lock")` 对齐。
+ */
+function lockPathOf(socketPath: string): string {
+  const cut = socketPath.lastIndexOf(".")
+  return cut === -1 ? `${socketPath}.lock` : `${socketPath.slice(0, cut)}.lock`
+}
+
+/**
+ * 锁文件里没有 pid 时（老 bridge），等多久再认定监听者是自己的子进程。
+ *
+ * 抢锁失败的一方在 flock 之前就退出了，而赢家要到拿到锁之后才 bind，
+ * 所以「socket 上有监听者」出现时，输家通常已经退出。这个窗口留够一次
+ * 慢启动的余量即可；有 pid 的锁文件走不到这里。
+ */
+const LEGACY_OWNER_SETTLE_MS = 300
+
+/**
  * 必须与用户的 home *共享*而非复制的凭据。
  *
  * OAuth refresh token 会轮转：兑换一次就会签发新的并使旧的失效。
@@ -595,9 +612,57 @@ export async function launchInstance(options: LaunchOptions = {}): Promise<Insta
   }
   process.once("exit", reapOnExit)
 
+  // 附着到 socket 上活着的那个实例。
+  //
+  // 不杀 bridge、不删 home、不停 daemon：它可能是别的会话正在用的那个。
+  const attach = (): Instance => {
+    process.removeListener("exit", reapOnExit)
+    return {
+      socketPath,
+      zunoHome,
+      kind: "attached",
+      // 不杀 bridge：它可能是别的会话正在用的那个。
+      shutdown: async () => {},
+    }
+  }
+
+  // 有人在这条 socket 上服务吗？有就说明实例已经可用，不管它是不是我们起的。
+  const attachIfServing = async (): Promise<Instance | undefined> =>
+    (await hasLiveListener(socketPath)) ? attach() : undefined
+
+  // 谁在监听这条 socket？
+  //
+  // bridge 拿到 flock 后会把 pid 写进锁文件，所以这里能直接读出持有者。
+  // 只按「子进程还活着」判断不够：并发启动时赢家 bind 和输家退出只差几
+  // 毫秒，认错了会在 shutdown 时停掉别人的 daemon。
+  const ownerPidOf = (): number | undefined => {
+    try {
+      const pid = Number.parseInt(fs.readFileSync(lockPathOf(socketPath), "utf8").trim(), 10)
+      return Number.isFinite(pid) && pid > 0 ? pid : undefined
+    } catch {
+      // 老 bridge 不写 pid（锁文件可能是空的）：交给下面的兜底判断。
+      return undefined
+    }
+  }
+
+  const owned = (): Instance => ({
+    socketPath,
+    zunoHome,
+    kind: "owned",
+    process: child,
+    shutdown: async () => {
+      process.removeListener("exit", reapOnExit)
+      await shutdown()
+    },
+  })
+
   const deadline = Date.now() + (options.startupTimeoutMs ?? 30_000)
   while (Date.now() < deadline) {
     if (spawnError) {
+      // 子进程根本没起来，但并发启动的另一个 bridge 可能已经接手了这个
+      // home：那也算实例可用，附着即可，不该报错。
+      const serving = await attachIfServing()
+      if (serving) return serving
       process.removeListener("exit", reapOnExit)
       await shutdown()
       const binaryName = binary
@@ -611,6 +676,15 @@ export async function launchInstance(options: LaunchOptions = {}): Promise<Insta
       )
     }
     if (exited) {
+      // 抢锁失败是这个分支最常见的来由：bridge 发现另一个 bridge 持有
+      // flock 时会打印一行然后以 0 退出。这时实例是好的，只是不归我们。
+      //
+      // 这里必须附着而不是失败：走失败路径会在 `shutdown()` 里按 home 里的
+      // daemon pid 把 **别人的 daemon 停掉**（`stopInstanceDaemon` 不区分
+      // 谁起的），同一个 home 上的所有会话跟着断线；上层拿到的还是一句
+      // 「启动失败」，于是再去杀桥重建，把一次并发启动放大成一次拆机。
+      const serving = await attachIfServing()
+      if (serving) return serving
       process.removeListener("exit", reapOnExit)
       await shutdown()
       throw new HarnessError(
@@ -625,16 +699,15 @@ export async function launchInstance(options: LaunchOptions = {}): Promise<Insta
       // 能连上才算数，否则 launch() 会对着一个死路径返回，第一个请求
       // 就以 ECONNREFUSED 失败。
       if (await hasLiveListener(socketPath)) {
-        return {
-          socketPath,
-          zunoHome,
-          kind: "owned",
-          process: child,
-          shutdown: async () => {
-            process.removeListener("exit", reapOnExit)
-            await shutdown()
-          },
-        }
+        // 监听者不一定是这条子进程：并发启动时赢家先 bind，输家几毫秒后
+        // 才以 0 退出。锁文件写明持有者是谁，按它判断，别猜。
+        const owner = ownerPidOf()
+        if (owner !== undefined) return owner === child.pid ? owned() : attach()
+        // 老 bridge 不写 pid。抢锁失败的一方是在 flock 之前就退出的，
+        // 所以给主子进程一个落地窗口：还活着就说明它是持有者。
+        await new Promise((resolve) => setTimeout(resolve, LEGACY_OWNER_SETTLE_MS))
+        if (exited) return attach()
+        return owned()
       }
     }
     await new Promise((resolve) => setTimeout(resolve, 50))

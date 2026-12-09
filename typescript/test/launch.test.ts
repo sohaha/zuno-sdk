@@ -535,3 +535,111 @@ test(
     }
   },
 );
+
+test(
+  "a bridge that loses the lock hands the instance over instead of failing",
+  { skip: process.platform === "win32" },
+  async () => {
+    const { launchInstance } = await import("../dist/runtime/instance-launch.js");
+    const { spawn } = await import("node:child_process");
+    const net = await import("node:net");
+    const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "zuno-sdk-lock-handoff-test-"));
+    const instanceHome = path.join(sandbox, "instance");
+    const runtimeDir = path.join(instanceHome, "run");
+    fs.mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
+    const socketPath = path.join(runtimeDir, "zuno-api.sock");
+    const lockPath = path.join(runtimeDir, "zuno-api.lock");
+
+    // 赢家：另一个 launch 拉起的 bridge。它拿锁、把**自己的 pid**写进锁文件，
+    // 然后 bind。必须比 pre-probe 晚，否则 SDK 一开始就附着，测不到这条路径。
+    const script =
+      `setTimeout(() => { ` +
+      `require("fs").writeFileSync(${JSON.stringify(lockPath)}, process.pid + "\\n"); ` +
+      `require("net").createServer((s) => s.destroy()).listen(${JSON.stringify(socketPath)}, () => console.log("ready")); ` +
+      `}, 120)`;
+    const winner = spawn(process.execPath, ["-e", script], {
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+
+    // 输家：抢 flock 失败后打印一行、以 0 退出——正是 bridge 在
+    // `single_instance_lock` 返回 None 时的行为。
+    const binary = path.join(sandbox, "loser");
+    fs.writeFileSync(
+      binary,
+      "#!/bin/sh\nsleep 0.15\necho 'harness API bridge: another bridge already owns it; exiting' >&2\nexit 0\n",
+      { mode: 0o700 },
+    );
+
+    try {
+      const instance = await launchInstance({
+        binary,
+        zunoHome: instanceHome,
+        inheritLogins: false,
+        startupTimeoutMs: 3000,
+      });
+
+      // 之前这里抛 startup_failed，并且 shutdown() 会按 home 里的 daemon pid
+      // 停掉赢家的 daemon。必须是附着，且附着方的 shutdown 什么都不做。
+      assert.equal(instance.kind, "attached", "a lost lock race must attach, not fail");
+      assert.equal("process" in instance, false, "an attached instance owns no child process");
+
+      await instance.shutdown();
+      assert.ok(fs.existsSync(socketPath), "attaching must not unlink the winner's socket");
+      assert.equal(winner.exitCode, null, "attaching must not stop the winner's bridge");
+
+      // 赢家仍在服务：能连上才算数，文件存在只是前提。
+      await new Promise<void>((resolve, reject) => {
+        const probe = net.connect(socketPath);
+        probe.once("connect", () => {
+          probe.destroy();
+          resolve();
+        });
+        probe.once("error", reject);
+      });
+    } finally {
+      winner.kill("SIGKILL");
+      await new Promise<void>((resolve) => winner.once("exit", () => resolve()));
+      fs.rmSync(sandbox, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "the lock file decides ownership, not whether the child is still alive",
+  { skip: process.platform === "win32" },
+  async () => {
+    const { launchInstance } = await import("../dist/runtime/instance-launch.js");
+    const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "zuno-sdk-lock-owner-test-"));
+    const instanceHome = path.join(sandbox, "instance");
+    const runtimeDir = path.join(instanceHome, "run");
+    fs.mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
+    const socketPath = path.join(runtimeDir, "zuno-api.sock");
+    const lockPath = path.join(runtimeDir, "zuno-api.lock");
+
+    // 一条真的会 bind 的子进程：它拿锁、写自己的 pid，然后监听。
+    // 只看「子进程还活着」判不出来——并发启动的输家也会短暂活着。
+    const binary = path.join(sandbox, "owner");
+    fs.writeFileSync(
+      binary,
+      `#!/bin/sh\necho $$ > "${lockPath}"\nexec "${process.execPath}" -e ` +
+      `"require('net').createServer((s) => s.destroy()).listen(process.argv[1]); ` +
+      `setInterval(() => {}, 1000)" "${socketPath}"\n`,
+      { mode: 0o700 },
+    );
+
+    try {
+      const instance = await launchInstance({
+        binary,
+        zunoHome: instanceHome,
+        inheritLogins: false,
+        startupTimeoutMs: 5000,
+      });
+
+      assert.equal(instance.kind, "owned", "the lock holder must be ours");
+      assert.ok("process" in instance, "an owned instance owns its child process");
+      await instance.shutdown();
+    } finally {
+      fs.rmSync(sandbox, { recursive: true, force: true });
+    }
+  },
+);
