@@ -1137,10 +1137,9 @@ export class ZunoClient extends ClientCore {
    * 关一条连接不该把同一个 home 上其他会话一起打断。实例仍归本客户端所有，
    * 进程退出时由 exit 兜底回收，或稍后调 {@link close} 真停掉它。
    */
-  closeConnection(): Promise<void> {
+  async closeConnection(): Promise<void> {
     this.toolCallbacks.close();
     this.transport.close();
-    return Promise.resolve();
   }
 
   /**
