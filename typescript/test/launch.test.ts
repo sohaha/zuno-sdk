@@ -605,6 +605,59 @@ test(
 );
 
 test(
+  "a loser that exits before the winner binds still attaches instead of stopping it",
+  { skip: process.platform === "win32" },
+  async () => {
+    const { launchInstance } = await import("../dist/runtime/instance-launch.js");
+    const { spawn } = await import("node:child_process");
+    const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "zuno-sdk-lock-handoff-late-test-"));
+    const instanceHome = path.join(sandbox, "instance");
+    const runtimeDir = path.join(instanceHome, "run");
+    fs.mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
+    const socketPath = path.join(runtimeDir, "zuno-api.sock");
+    const lockPath = path.join(runtimeDir, "zuno-api.lock");
+
+    // 赢家这次反而**晚**到：输家早就退出，socket 上暂时没人监听。
+    // 真实并发里两者的先后不固定，慢盘上差几百毫秒很常见；只探一次就会把
+    // 「赢家还没 bind」当成启动失败，进而按 home 里的 daemon pid 停掉赢家的
+    // daemon——正是 R1 要禁的那种事。
+    const script =
+      `setTimeout(() => { ` +
+      `require("fs").writeFileSync(${JSON.stringify(lockPath)}, process.pid + "\\n"); ` +
+      `require("net").createServer((s) => s.destroy()).listen(${JSON.stringify(socketPath)}, () => console.log("ready")); ` +
+      `}, 600)`;
+    const winner = spawn(process.execPath, ["-e", script], {
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+
+    // 输家：先于赢家 bind 就退出（0 = 抢锁失败）。
+    const binary = path.join(sandbox, "loser");
+    fs.writeFileSync(
+      binary,
+      "#!/bin/sh\necho 'harness API bridge: another bridge already owns it; exiting' >&2\nexit 0\n",
+      { mode: 0o700 },
+    );
+
+    try {
+      const instance = await launchInstance({
+        binary,
+        zunoHome: instanceHome,
+        inheritLogins: false,
+        startupTimeoutMs: 5000,
+      });
+
+      assert.equal(instance.kind, "attached", "a late winner must still be attached to");
+      await instance.shutdown();
+      assert.equal(winner.exitCode, null, "attaching must not stop the winner's bridge");
+    } finally {
+      winner.kill("SIGKILL");
+      await new Promise<void>((resolve) => winner.once("exit", () => resolve()));
+      fs.rmSync(sandbox, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
   "the lock file decides ownership, not whether the child is still alive",
   { skip: process.platform === "win32" },
   async () => {

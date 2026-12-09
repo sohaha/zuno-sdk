@@ -83,6 +83,14 @@ function lockPathOf(socketPath: string): string {
 const LEGACY_OWNER_SETTLE_MS = 300
 
 /**
+ * 抢锁失败的 bridge 退出后，给赢家 bind 留的落地窗口。
+ *
+ * 输家先于赢家 bind 退出，两者相差几毫秒到几百毫秒（慢盘上更久）。这段
+ * 时间里的「socket 上还没人监听」不能当成启动失败。
+ */
+const ATTACH_AFTER_EXIT_MS = 3000
+
+/**
  * 必须与用户的 home *共享*而非复制的凭据。
  *
  * OAuth refresh token 会轮转：兑换一次就会签发新的并使旧的失效。
@@ -630,6 +638,26 @@ export async function launchInstance(options: LaunchOptions = {}): Promise<Insta
   const attachIfServing = async (): Promise<Instance | undefined> =>
     (await hasLiveListener(socketPath)) ? attach() : undefined
 
+  /**
+   * 子进程退出后，等它那个落地窗口再决定附着还是失败。
+   *
+   * 抢锁失败的输家是先退出的那个，赢家要到拿到锁之后才 bind。两者的先后
+   * 不固定，在慢盘上可能差出几百毫秒：只探一次会把「赢家还没 bind」当
+   * 「没人服务」，进而走失败路径去停别人的 daemon。
+   *
+   * 退出码 0 是抢锁失败的那个信号（bridge 打印一行后正常退出），按满窗口
+   * 等；其它退出码当成真故障，只给一次探测（别人的 bridge 可能已经起来了）。
+   */
+  const attachAfterExit = async (code: number | null): Promise<Instance | undefined> => {
+    const until = Date.now() + (code === 0 ? ATTACH_AFTER_EXIT_MS : 0)
+    for (;;) {
+      const serving = await attachIfServing()
+      if (serving) return serving
+      if (Date.now() >= until) return undefined
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+  }
+
   // 谁在监听这条 socket？
   //
   // bridge 拿到 flock 后会把 pid 写进锁文件，所以这里能直接读出持有者。
@@ -643,6 +671,26 @@ export async function launchInstance(options: LaunchOptions = {}): Promise<Insta
       // 老 bridge 不写 pid（锁文件可能是空的）：交给下面的兜底判断。
       return undefined
     }
+  }
+
+  // 实例在别人手里吗？锁文件写着另一个进程的 pid，就说明这个 home 上的
+  // bridge 与 daemon 不归本进程，失败路径不能去停它。
+  const ownedByOther = (): boolean => {
+    const owner = ownerPidOf()
+    return owner !== undefined && owner !== child.pid
+  }
+
+  /**
+   * 启动失败时要停掉的东西：只有本进程拉起的那份。
+   *
+   * `shutdown()` 里的 `stopInstanceDaemon` 按 home 里的 daemon pid 发信号，
+   * 不区分谁起的。失败路径上直接调它，会把别人的 daemon 连同别人的会话
+   * 一起停掉——这正是本次要消灭的那类抖动。
+   */
+  const stopOwnedOnly = async (): Promise<void> => {
+    process.removeListener("exit", reapOnExit)
+    if (ownedByOther()) return
+    await shutdown()
   }
 
   const owned = (): Instance => ({
@@ -663,8 +711,7 @@ export async function launchInstance(options: LaunchOptions = {}): Promise<Insta
       // home：那也算实例可用，附着即可，不该报错。
       const serving = await attachIfServing()
       if (serving) return serving
-      process.removeListener("exit", reapOnExit)
-      await shutdown()
+      await stopOwnedOnly()
       const binaryName = binary
       throw new HarnessError(
         "zuno_not_found",
@@ -679,14 +726,12 @@ export async function launchInstance(options: LaunchOptions = {}): Promise<Insta
       // 抢锁失败是这个分支最常见的来由：bridge 发现另一个 bridge 持有
       // flock 时会打印一行然后以 0 退出。这时实例是好的，只是不归我们。
       //
-      // 这里必须附着而不是失败：走失败路径会在 `shutdown()` 里按 home 里的
-      // daemon pid 把 **别人的 daemon 停掉**（`stopInstanceDaemon` 不区分
-      // 谁起的），同一个 home 上的所有会话跟着断线；上层拿到的还是一句
-      // 「启动失败」，于是再去杀桥重建，把一次并发启动放大成一次拆机。
-      const serving = await attachIfServing()
+      // 这里必须附着而不是失败：走失败路径会把 **别人的 daemon 停掉**，
+      // 同一个 home 上的所有会话跟着断线；上层拿到的还是一句「启动失败」，
+      // 于是再去杀桥重建，把一次并发启动放大成一次拆机。
+      const serving = await attachAfterExit(exited.code)
       if (serving) return serving
-      process.removeListener("exit", reapOnExit)
-      await shutdown()
+      await stopOwnedOnly()
       throw new HarnessError(
         "startup_failed",
         `zuno 在启动过程中退出（code ${exited.code}，signal ${exited.signal}）` +
@@ -713,8 +758,7 @@ export async function launchInstance(options: LaunchOptions = {}): Promise<Insta
     await new Promise((resolve) => setTimeout(resolve, 50))
   }
 
-  process.removeListener("exit", reapOnExit)
-  await shutdown()
+  await stopOwnedOnly()
   throw new HarnessError(
     "startup_timeout",
     `zuno 在启动超时时间内没有在 ${socketPath} 创建 API socket` +
