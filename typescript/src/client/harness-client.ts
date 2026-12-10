@@ -164,6 +164,10 @@ export interface CreateSessionOptions {
   /** 创建期禁用全局技能（`~/.zuno/skills`、`~/.agents/skills`、Claude 插件
    * 技能）。仅新建会话生效，项目与内置技能不受影响。 */
   disableGlobalSkills?: boolean;
+  /** 创建期额外禁用的工具名。会话级、不写配置，子代理不继承。 */
+  disabledTools?: string[];
+  /** 创建期角色不可被派生 agent 继承（渠道启动的会话为 true）。 */
+  roleNonInheritable?: boolean;
   /** 内置角色 id（见 `zuno role list`，如 "pentest"、"ui-design"），决定
    * 会话身份提示词与捆绑技能。仅新建会话生效；未知 id 由 daemon 报错。 */
   role?: string;
@@ -361,7 +365,7 @@ export class ZunoClient extends ClientCore {
   }
 
   async createSession(options?: string | CreateSessionOptions): Promise<SessionInfo> {
-    const { workingDir, systemPrompt, providerChannel, model, disableBuiltinSkills, disableGlobalSkills, role, tools, filesystem } =
+    const { workingDir, systemPrompt, providerChannel, model, disableBuiltinSkills, disableGlobalSkills, role, tools, filesystem, disabledTools, roleNonInheritable } =
       typeof options === "string" ? { workingDir: options } : (options ?? {});
     if (filesystem !== undefined && !this.supports("filesystem_policy")) {
       throw new HarnessError("unsupported", "此运行时不支持 filesystem_policy，请更新 daemon 和 API bridge");
@@ -380,6 +384,8 @@ export class ZunoClient extends ClientCore {
         ...(model !== undefined && { model }),
         ...(disableBuiltinSkills !== undefined && disableBuiltinSkills && { disable_builtin_skills: true }),
         ...(disableGlobalSkills !== undefined && disableGlobalSkills && { disable_global_skills: true }),
+        ...(disabledTools !== undefined && disabledTools.length > 0 && { disabled_tools: disabledTools }),
+        ...(roleNonInheritable !== undefined && roleNonInheritable && { role_non_inheritable: true }),
         ...(role !== undefined && { role }),
       },
       "attached",

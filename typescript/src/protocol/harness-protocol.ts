@@ -164,6 +164,9 @@ export interface ToolConfiguration {
   enabled?: string[] | null;
   disabled?: string[];
   custom?: SessionToolDefinition[];
+  /** Session-scoped static system prompt suffix. Reapplied on every turn while set.
+   *  Omitted clears any previous append (replacement config). */
+  system_prompt_append?: string | null;
 }
 
 export type ApiRequest =

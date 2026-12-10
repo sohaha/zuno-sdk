@@ -31,6 +31,8 @@ export interface SessionToolsOptions {
   disabled?: string[];
   /** 自定义工具会加入选择，仅在本会话内替换同名工具。 */
   custom?: SdkTool[];
+  /** 会话级静态系统提示词后缀；每回合重应用。省略则清除之前的追加（替换式配置）。 */
+  systemPromptAppend?: string | null;
 }
 
 type Handler = { tool: SdkTool; validate: ValidateFunction };
@@ -77,6 +79,9 @@ export function prepareTools(options: SessionToolsOptions): PreparedTools {
       enabled: options.enabled == null ? options.enabled : [...options.enabled],
       disabled: [...(options.disabled ?? [])],
       custom,
+      ...(options.systemPromptAppend == null
+        ? {}
+        : { system_prompt_append: options.systemPromptAppend }),
     },
     handlers,
   };

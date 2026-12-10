@@ -96,6 +96,13 @@ type CreateSessionOptions struct {
 	// DisableBuiltinSkills 创建期禁用编译期内置技能（dev-mode 等）。
 	// 仅新建会话生效，用户与项目技能不受影响。
 	DisableBuiltinSkills bool
+	// DisableGlobalSkills 创建期禁用全局技能（~/.zuno/skills 等）。
+	// 仅新建会话生效，项目与内置技能不受影响。
+	DisableGlobalSkills bool
+	// DisabledTools 创建期额外禁用的工具名。会话级、不写配置，子代理不继承。
+	DisabledTools []string
+	// RoleNonInheritable 创建期角色不可被派生 agent 继承（渠道启动的会话为 true）。
+	RoleNonInheritable bool
 	// Role 是内置角色 id（见 zuno role list，如 "pentest"、"ui-design"），
 	// 决定会话身份提示词与捆绑技能。仅新建会话生效；未知 id 由 daemon
 	// 报错。
@@ -132,6 +139,15 @@ func (c *Client) CreateSession(ctx context.Context, opts CreateSessionOptions) (
 	}
 	if opts.DisableBuiltinSkills {
 		body["disable_builtin_skills"] = true
+	}
+	if opts.DisableGlobalSkills {
+		body["disable_global_skills"] = true
+	}
+	if len(opts.DisabledTools) > 0 {
+		body["disabled_tools"] = opts.DisabledTools
+	}
+	if opts.RoleNonInheritable {
+		body["role_non_inheritable"] = true
 	}
 	if opts.Role != "" {
 		body["role"] = opts.Role
