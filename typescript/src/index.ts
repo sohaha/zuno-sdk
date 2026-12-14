@@ -52,7 +52,6 @@ export type {
   FileContent,
   FileStatus,
   GlobalEventsOptions,
-  GlobalSkillsMode,
   RunOptions,
   RunStructuredOptions,
   RuntimeInfo,
@@ -61,6 +60,7 @@ export type {
   Transport,
   TurnResult,
 } from "./client/harness-client.js";
+export type { GlobalSkillsMode } from "./protocol/harness-protocol.js";
 export { StructuredOutputError } from "./utils/structured-output.js";
 export type {
   StructuredOutputAttempt,

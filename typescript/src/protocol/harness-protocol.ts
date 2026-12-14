@@ -9,6 +9,9 @@
 export const API_VERSION_MAJOR = 1;
 export const API_VERSION_MINOR = 13;
 
+/** 会话级全局技能模式：on 全部机器级技能，zuno-home-only 仅 ~/.zuno/skills，off 禁用。 */
+export type GlobalSkillsMode = "on" | "zuno-home-only" | "off";
+
 export type RuntimeCommand =
   | "skills"
   | "context"
@@ -220,6 +223,7 @@ export type ApiRequest =
       provider_channel?: ProviderChannelSpec;
       disable_builtin_skills?: boolean;
       disable_global_skills?: boolean;
+      global_skills_mode?: GlobalSkillsMode;
       role?: string;
       model?: string;
     }

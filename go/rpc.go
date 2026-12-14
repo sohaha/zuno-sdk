@@ -75,8 +75,8 @@ func (c *Client) SetRetentionPolicy(ctx context.Context, archiveAfterDays int) e
 	return err
 }
 
-// GlobalSkillsMode 是会话级全局技能模式。
-// on：加载并广播全局技能；zuno-home-only：仅保留 ~/.zuno/skills；off：禁用全局技能自动广播。
+// GlobalSkillsMode 是会话级全局技能模式（只作用于本会话，不写全局配置）。
+// on：加载并广播全部机器级技能；zuno-home-only：仅保留 ~/.zuno/skills；off：禁用全局技能自动广播。
 type GlobalSkillsMode string
 
 const (
@@ -112,7 +112,8 @@ type CreateSessionOptions struct {
 	// DisableGlobalSkills 创建期禁用全局技能（~/.zuno/skills 等）。
 	// 仅新建会话生效，项目与内置技能不受影响。
 	DisableGlobalSkills bool
-	// GlobalSkillsMode 创建期全局技能模式（会话级）。优先级高于 DisableGlobalSkills。
+	// GlobalSkillsMode 创建期全局技能模式（会话级，不写入全局配置）。
+	// 直接随创建请求生效，优先级高于 DisableGlobalSkills。
 	// 可选值：on / zuno-home-only / off。
 	GlobalSkillsMode GlobalSkillsMode
 	// DisabledTools 创建期额外禁用的工具名。会话级、不写配置，子代理不继承。
@@ -168,14 +169,24 @@ func (c *Client) CreateSession(ctx context.Context, opts CreateSessionOptions) (
 		body["disable_builtin_skills"] = true
 	}
 	disableGlobalSkills := opts.DisableGlobalSkills
+	// 三态模式直接透传给 daemon 的会话级 `global_skills_mode`（on/only/off 的
+	// 字符串线格式）；zuno-home-only 不能用布尔表达，误折成 `disable` 会连同
+	// `~/.zuno/skills` 一起裁掉。模式缺省时才回退到兼容布尔。
+	globalSkillsMode := ""
 	switch strings.ToLower(strings.TrimSpace(string(opts.GlobalSkillsMode))) {
 	case "on", "true", "1", "yes":
-		disableGlobalSkills = false
-	case "off", "false", "0", "no", "zuno-home-only", "zuno_home_only", "home-only", "home_only":
-		disableGlobalSkills = true
+		globalSkillsMode = "on"
+	case "off", "false", "0", "no":
+		globalSkillsMode = "off"
+	case "zuno-home-only", "zuno_home_only", "home-only", "home_only", "only", "home":
+		globalSkillsMode = "zuno-home-only"
 	case "":
 	default:
 		return SessionInfo{}, newError(CodeInvalidRequest, "未知 GlobalSkillsMode: "+string(opts.GlobalSkillsMode)+"（可用 on|zuno-home-only|off）")
+	}
+	if globalSkillsMode != "" {
+		body["global_skills_mode"] = globalSkillsMode
+		disableGlobalSkills = false
 	}
 	if disableGlobalSkills {
 		body["disable_global_skills"] = true
@@ -202,12 +213,6 @@ func (c *Client) CreateSession(ctx context.Context, opts CreateSessionOptions) (
 	info := reply.Session
 	if opts.Tools != nil {
 		if err := c.ConfigureTools(ctx, info.SessionID, *opts.Tools); err != nil {
-			return SessionInfo{}, err
-		}
-	}
-	mode := strings.TrimSpace(string(opts.GlobalSkillsMode))
-	if strings.EqualFold(mode, string(GlobalSkillsModeZunoHomeOnly)) || strings.EqualFold(mode, "zuno_home_only") || strings.EqualFold(mode, "home-only") || strings.EqualFold(mode, "home_only") {
-		if _, err := c.RuntimeCommand(ctx, info.SessionID, "set_global_agents_skills", []string{mode}); err != nil {
 			return SessionInfo{}, err
 		}
 	}

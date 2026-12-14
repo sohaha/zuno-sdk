@@ -25,6 +25,7 @@ import {
   type ApiEvent,
   type HistoryMessage,
   type ImageAttachment,
+  type GlobalSkillsMode,
   type ModelRouteInfo,
   type PermissionDecision,
   type ProviderChannelSpec,
@@ -41,9 +42,6 @@ import {
 
 export type { Transport } from "./connection-core.js";
 export type { GlobalEventsOptions } from "../session/global-event-stream.js";
-
-/** 全局技能模式（会话级）。 */
-export type GlobalSkillsMode = "on" | "zuno-home-only" | "off";
 
 export interface RuntimeInfo {
   server: string;
@@ -166,8 +164,12 @@ export interface CreateSessionOptions {
   /** 创建期禁用编译期内置技能（`dev-mode` 等）。仅新建会话生效，
    * 用户与项目技能不受影响。 */
   disableBuiltinSkills?: boolean;
-  /** 创建期禁用全局技能（`~/.zuno/skills`、`~/.agents/skills`、Claude 插件
-   * 技能）。仅新建会话生效，项目与内置技能不受影响。 */
+  /** 创建期全局技能模式（会话级，不写全局配置）。仅新建会话生效：
+   * `on` 加载全部机器级技能；`zuno-home-only` 仅保留 `~/.zuno/skills`；
+   * `off` 禁用全部机器级全局技能。优先级高于 `disableGlobalSkills`。 */
+  globalSkillsMode?: GlobalSkillsMode;
+  /** 兼容的创建期禁用全局技能布尔：仅当 `globalSkillsMode` 未设置（默认
+   * `on`）时生效，等价于 `globalSkillsMode: "off"`。 */
   disableGlobalSkills?: boolean;
   /** 创建期额外禁用的工具名。会话级、不写配置，子代理不继承。 */
   disabledTools?: string[];
@@ -370,7 +372,7 @@ export class ZunoClient extends ClientCore {
   }
 
   async createSession(options?: string | CreateSessionOptions): Promise<SessionInfo> {
-    const { workingDir, systemPrompt, basePrompt, providerChannel, model, disableBuiltinSkills, disableGlobalSkills, role, tools, filesystem, disabledTools, roleNonInheritable } =
+    const { workingDir, systemPrompt, basePrompt, providerChannel, model, disableBuiltinSkills, disableGlobalSkills, globalSkillsMode, role, tools, filesystem, disabledTools, roleNonInheritable } =
       typeof options === "string" ? { workingDir: options } : (options ?? {});
     if (basePrompt !== undefined) {
       if (systemPrompt !== undefined || typeof basePrompt !== "string" || !basePrompt.trim()) {
@@ -397,7 +399,8 @@ export class ZunoClient extends ClientCore {
         ...(providerChannel !== undefined && { provider_channel: providerChannel }),
         ...(model !== undefined && { model }),
         ...(disableBuiltinSkills !== undefined && disableBuiltinSkills && { disable_builtin_skills: true }),
-        ...(disableGlobalSkills !== undefined && disableGlobalSkills && { disable_global_skills: true }),
+        ...(disableGlobalSkills !== undefined && disableGlobalSkills && globalSkillsMode === undefined && { disable_global_skills: true }),
+        ...(globalSkillsMode !== undefined && { global_skills_mode: globalSkillsMode }),
         ...(disabledTools !== undefined && disabledTools.length > 0 && { disabled_tools: disabledTools }),
         ...(roleNonInheritable !== undefined && roleNonInheritable && { role_non_inheritable: true }),
         ...(role !== undefined && { role }),
