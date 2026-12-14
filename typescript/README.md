@@ -81,6 +81,7 @@ for await (const event of client.events(session.session_id)) {
 ## 常用能力
 
 - **会话**：`createSession` / `listSessions` / `attachSession` / `deleteSession` / `renameSession`
+  - `createSession({ basePrompt: "你是项目维护者。" })` 替换整组基础提示模块，保留 `AGENTS.md`、技能等上下文。旧运行时未声明 `base_prompt` 能力时返回 `unsupported`，不会发送创建请求。
 - **消息与回合**：`sendMessage` / `run` / `runStructured` / `cancel` / `softInterrupt`
 - **模型与运行时**：`listModels` / `setModel` / `getRuntimeInfo` / `setReasoningEffort`
 - **工具控制**：`configureTools` / `listTools`，支持按会话启用内建工具与注册自定义工具回调
@@ -117,6 +118,7 @@ console.log(result.data.summary);
 | `handshake_failed` | 握手回复不符合协议 |
 | `invalid_instance_home` | `zunoHome` 指向不安全或不可用的路径 |
 | `invalid_request` | 调用参数不合法（例如 `maxRetries` 为负数） |
+| `invalid_option` | 选项不合法，例如 `basePrompt` 为空白或与 `systemPrompt` 同时设置 |
 | `startup_failed` | 私有实例启动失败或提前退出 |
 | `startup_timeout` | 等待私有实例就绪超时 |
 | `structured_output_invalid` | 结构化输出不是合法 JSON |

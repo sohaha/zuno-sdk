@@ -154,6 +154,8 @@ export interface CreateSessionOptions {
    * 省略则走正常的提示词组装；空字符串表示显式覆盖为无文本。
    */
   systemPrompt?: string;
+  /** 替换整组基础提示模块，保留 AGENTS.md、技能等上下文。不能为空白，也不能与 systemPrompt 同时设置。 */
+  basePrompt?: string;
   /** 创建期临时渠道（与 CLI `--channel-*` 同语义）：本会话绑定到这个一次性
    * 渠道而不是 daemon 默认 provider。仅新建会话生效。 */
   providerChannel?: ProviderChannelSpec;
@@ -368,8 +370,16 @@ export class ZunoClient extends ClientCore {
   }
 
   async createSession(options?: string | CreateSessionOptions): Promise<SessionInfo> {
-    const { workingDir, systemPrompt, providerChannel, model, disableBuiltinSkills, disableGlobalSkills, role, tools, filesystem, disabledTools, roleNonInheritable } =
+    const { workingDir, systemPrompt, basePrompt, providerChannel, model, disableBuiltinSkills, disableGlobalSkills, role, tools, filesystem, disabledTools, roleNonInheritable } =
       typeof options === "string" ? { workingDir: options } : (options ?? {});
+    if (basePrompt !== undefined) {
+      if (systemPrompt !== undefined || typeof basePrompt !== "string" || !basePrompt.trim()) {
+        throw new HarnessError("invalid_option", "basePrompt 必须是非空白字符串，也不能与 systemPrompt 同时设置");
+      }
+      if (!this.supports("base_prompt")) {
+        throw new HarnessError("unsupported", "此运行时不支持 base_prompt，请更新 daemon 和 API bridge");
+      }
+    }
     if (filesystem !== undefined && !this.supports("filesystem_policy")) {
       throw new HarnessError("unsupported", "此运行时不支持 filesystem_policy，请更新 daemon 和 API bridge");
     }
@@ -383,6 +393,7 @@ export class ZunoClient extends ClientCore {
         ...(filesystem !== undefined && { filesystem: filesystemPolicyWire(filesystem) }),
         working_dir: workingDir,
         system_prompt: systemPrompt,
+        base_prompt: basePrompt,
         ...(providerChannel !== undefined && { provider_channel: providerChannel }),
         ...(model !== undefined && { model }),
         ...(disableBuiltinSkills !== undefined && disableBuiltinSkills && { disable_builtin_skills: true }),

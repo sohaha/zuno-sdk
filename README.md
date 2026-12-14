@@ -16,6 +16,21 @@ SDK 在带策略创建前检查 `filesystem_policy` 能力，旧运行时不支�
 | TypeScript / Node.js | [`typescript/`](./typescript/) | `@sohaha/zuno-sdk` |
 | Go | [`go/`](./go/) | `github.com/sohaha/zuno-sdk-go` |
 
+## 创建会话时替换基础提示词
+
+`basePrompt`（Go：`BasePrompt`，协议：`base_prompt`）替换整组基础提示模块，仍按会话配置加入 `AGENTS.md`、技能等上下文。若要替换最终组装好的完整提示词，改用 `systemPrompt`（Go：`SystemPrompt`）。两者都不传则沿用默认组装。
+
+```ts
+const session = await client.createSession({ basePrompt: "你是项目维护者。" });
+```
+
+```go
+prompt := "你是项目维护者。"
+session, err := client.CreateSession(ctx, zuno.CreateSessionOptions{BasePrompt: &prompt})
+```
+
+基础提示词为空字符串、纯空白或同时设置了完整提示词（即使后者为空）时，SDK 返回 `invalid_option`。运行时未声明 `base_prompt` 能力时返回 `unsupported`。这两种情况都不会发送创建请求。
+
 ## 接入方式
 
 - **嵌入私有实例（推荐）**：启动独立的 zuno 实例，拥有独立状态、会话与连接生命周期，适合集成到应用中。

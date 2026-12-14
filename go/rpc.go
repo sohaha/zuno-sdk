@@ -95,6 +95,9 @@ type CreateSessionOptions struct {
 	// 创建后不可变，并由运行时持久化以便恢复。
 	// 省略则走正常的提示词组装；空字符串表示显式覆盖为无文本。
 	SystemPrompt *string
+	// BasePrompt 替换整组基础提示模块，保留 AGENTS.md、技能等上下文。
+	// 不能是空白文本，也不能与 SystemPrompt 同时设置。
+	BasePrompt *string
 	// ProviderChannel 是创建期临时渠道（与 CLI --channel-* 同语义）：
 	// 本会话绑定到这个一次性渠道而不是 daemon 默认 provider。
 	// 仅新建会话生效。
@@ -126,6 +129,14 @@ type CreateSessionOptions struct {
 
 // CreateSession 创建一个会话并附着它。
 func (c *Client) CreateSession(ctx context.Context, opts CreateSessionOptions) (SessionInfo, error) {
+	if opts.BasePrompt != nil {
+		if opts.SystemPrompt != nil || strings.TrimSpace(*opts.BasePrompt) == "" {
+			return SessionInfo{}, newError(CodeInvalidOption, "BasePrompt 不能为空或纯空白，也不能与 SystemPrompt 同时设置")
+		}
+		if !c.Supports("base_prompt") {
+			return SessionInfo{}, newError(CodeUnsupported, "此运行时不支持 base_prompt，请更新 daemon 和 API bridge")
+		}
+	}
 	if opts.Filesystem != nil && !c.Supports("filesystem_policy") {
 		return SessionInfo{}, newError(CodeUnsupported, "此运行时不支持 filesystem_policy，请更新 daemon 和 API bridge")
 	}
@@ -143,6 +154,9 @@ func (c *Client) CreateSession(ctx context.Context, opts CreateSessionOptions) (
 	}
 	if opts.SystemPrompt != nil {
 		body["system_prompt"] = *opts.SystemPrompt
+	}
+	if opts.BasePrompt != nil {
+		body["base_prompt"] = *opts.BasePrompt
 	}
 	if opts.ProviderChannel != nil {
 		body["provider_channel"] = opts.ProviderChannel
