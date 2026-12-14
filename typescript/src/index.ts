@@ -52,6 +52,7 @@ export type {
   FileContent,
   FileStatus,
   GlobalEventsOptions,
+  GlobalSkillsMode,
   RunOptions,
   RunStructuredOptions,
   RuntimeInfo,

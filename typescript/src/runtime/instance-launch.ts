@@ -42,8 +42,14 @@ const CREDENTIAL_FILES = [
   "gemini_oauth.json",
   "google_oauth.json",
   "google_credentials.json",
-  "config.toml",
 ]
+
+/**
+ * 可选继承的用户配置文件。
+ * 默认不复制：config.toml 可能包含不适合临时实例的本机配置。
+ * 显式开启 inheritConfig 时才复制。
+ */
+const CONFIG_CREDENTIAL_FILE = "config.toml"
 
 /**
  * socket 路径上是否已经有活着的监听者。
@@ -99,7 +105,7 @@ const ATTACH_AFTER_EXIT_MS = 3000
  * 可能运行数天。共享文件让一组凭据只保留一份轮转记录，这也正是
  * token 本身所假设的。
  */
-const SHARED_FILES = new Set(CREDENTIAL_FILES.filter((name) => name !== "config.toml"))
+const SHARED_FILES = new Set(CREDENTIAL_FILES)
 
 /**
  * zuno 查找*其他*工具凭据的位置，相对于 `$HOME`。
@@ -222,6 +228,13 @@ export interface LaunchOptions {
    * 传 `false` 可空启动并自行提供凭据。
    */
   inheritLogins?: boolean
+  /**
+   * 复制用户 `~/.zuno/config.toml` 到实例 home。默认 `false`。
+   *
+   * `config.toml` 可能包含本机路径、代理或其他不适合临时实例的配置，
+   * 因此默认不复制；需要复用用户配置时显式开启。
+   */
+  inheritConfig?: boolean
   /** zuno 二进制路径。默认为 npm 自带的运行时，其次是 `PATH` 上的 `zuno`。 */
   binary?: string
   /**
@@ -320,7 +333,7 @@ export function userAppConfigDir(): string {
  *
  * 返回实际继承到的名字列表，让调用方能区分"什么都没继承"和"继承到了东西"。
  */
-export function inheritCredentials(fromHome: string, toHome: string): string[] {
+export function inheritCredentials(fromHome: string, toHome: string, inheritConfig = false): string[] {
   fs.mkdirSync(toHome, { recursive: true, mode: 0o700 })
   const toStats = fs.lstatSync(toHome)
   if (toStats.isSymbolicLink() || !toStats.isDirectory()) {
@@ -354,6 +367,16 @@ export function inheritCredentials(fromHome: string, toHome: string): string[] {
       fs.chmodSync(destination, 0o600)
     }
     inherited.push(name)
+  }
+
+  if (inheritConfig) {
+    const source = path.join(fromHome, CONFIG_CREDENTIAL_FILE)
+    if (fs.existsSync(source)) {
+      const destination = path.join(toHome, CONFIG_CREDENTIAL_FILE)
+      fs.copyFileSync(source, destination)
+      fs.chmodSync(destination, 0o600)
+      inherited.push(CONFIG_CREDENTIAL_FILE)
+    }
   }
 
   // zuno 的 provider env 文件在它的平台配置目录里，`ZUNO_HOME` 会把它
@@ -465,7 +488,7 @@ export async function launchInstance(options: LaunchOptions = {}): Promise<Insta
   }
 
   if (options.inheritLogins ?? true) {
-    inheritCredentials(userZunoHome(), zunoHome)
+    inheritCredentials(userZunoHome(), zunoHome, options.inheritConfig ?? false)
   }
 
   const child = spawn(

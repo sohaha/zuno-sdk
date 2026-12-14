@@ -75,6 +75,16 @@ func (c *Client) SetRetentionPolicy(ctx context.Context, archiveAfterDays int) e
 	return err
 }
 
+// GlobalSkillsMode 是会话级全局技能模式。
+// on：加载并广播全局技能；zuno-home-only：仅保留 ~/.zuno/skills；off：禁用全局技能自动广播。
+type GlobalSkillsMode string
+
+const (
+	GlobalSkillsModeOn           GlobalSkillsMode = "on"
+	GlobalSkillsModeZunoHomeOnly GlobalSkillsMode = "zuno-home-only"
+	GlobalSkillsModeOff          GlobalSkillsMode = "off"
+)
+
 // CreateSessionOptions 描述创建会话的参数。
 type CreateSessionOptions struct {
 	// Filesystem 只读目录策略，nil 继承，空列表拒绝全部。
@@ -99,6 +109,9 @@ type CreateSessionOptions struct {
 	// DisableGlobalSkills 创建期禁用全局技能（~/.zuno/skills 等）。
 	// 仅新建会话生效，项目与内置技能不受影响。
 	DisableGlobalSkills bool
+	// GlobalSkillsMode 创建期全局技能模式（会话级）。优先级高于 DisableGlobalSkills。
+	// 可选值：on / zuno-home-only / off。
+	GlobalSkillsMode GlobalSkillsMode
 	// DisabledTools 创建期额外禁用的工具名。会话级、不写配置，子代理不继承。
 	DisabledTools []string
 	// RoleNonInheritable 创建期角色不可被派生 agent 继承（渠道启动的会话为 true）。
@@ -140,7 +153,17 @@ func (c *Client) CreateSession(ctx context.Context, opts CreateSessionOptions) (
 	if opts.DisableBuiltinSkills {
 		body["disable_builtin_skills"] = true
 	}
-	if opts.DisableGlobalSkills {
+	disableGlobalSkills := opts.DisableGlobalSkills
+	switch strings.ToLower(strings.TrimSpace(string(opts.GlobalSkillsMode))) {
+	case "on", "true", "1", "yes":
+		disableGlobalSkills = false
+	case "off", "false", "0", "no", "zuno-home-only", "zuno_home_only", "home-only", "home_only":
+		disableGlobalSkills = true
+	case "":
+	default:
+		return SessionInfo{}, newError(CodeInvalidRequest, "未知 GlobalSkillsMode: "+string(opts.GlobalSkillsMode)+"（可用 on|zuno-home-only|off）")
+	}
+	if disableGlobalSkills {
 		body["disable_global_skills"] = true
 	}
 	if len(opts.DisabledTools) > 0 {
@@ -165,6 +188,12 @@ func (c *Client) CreateSession(ctx context.Context, opts CreateSessionOptions) (
 	info := reply.Session
 	if opts.Tools != nil {
 		if err := c.ConfigureTools(ctx, info.SessionID, *opts.Tools); err != nil {
+			return SessionInfo{}, err
+		}
+	}
+	mode := strings.TrimSpace(string(opts.GlobalSkillsMode))
+	if strings.EqualFold(mode, string(GlobalSkillsModeZunoHomeOnly)) || strings.EqualFold(mode, "zuno_home_only") || strings.EqualFold(mode, "home-only") || strings.EqualFold(mode, "home_only") {
+		if _, err := c.RuntimeCommand(ctx, info.SessionID, "set_global_agents_skills", []string{mode}); err != nil {
 			return SessionInfo{}, err
 		}
 	}
@@ -526,6 +555,12 @@ func (c *Client) RuntimeCommand(ctx context.Context, sessionID, command string, 
 		Data:      frame.Raw("data"),
 		Message:   frame.Str("message"),
 	}, nil
+}
+
+// SetGlobalSkillsMode 设置会话级全局技能模式（on / zuno-home-only / off）。
+func (c *Client) SetGlobalSkillsMode(ctx context.Context, sessionID string, mode GlobalSkillsMode) error {
+	_, err := c.RuntimeCommand(ctx, sessionID, "set_global_agents_skills", []string{string(mode)})
+	return err
 }
 
 // GetRuntimeInfo 返回运行时标识、路由目录、协议元数据与实时健康检查。

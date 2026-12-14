@@ -134,7 +134,7 @@ test("daemon shutdown lookup waits for a delayed registry entry", async () => {
   fs.rmSync(home, { recursive: true, force: true });
 });
 
-/** 继承必须是共享会轮换的凭据，而不是拷贝它们。 */
+/** 继承必须是共享会轮换的凭据；config.toml 默认不复制，需显式开启。 */
 test("rotating credentials are shared so token refresh stays coherent",
   { skip: !symlinksAvailable() }, () => {
   const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "zuno-inherit-test-"));
@@ -154,14 +154,24 @@ test("rotating credentials are shared so token refresh stays coherent",
     "auth.json must be shared, since refresh tokens rotate and copies diverge",
   );
   assert.ok(
-    !fs.lstatSync(path.join(to, "config.toml")).isSymbolicLink(),
-    "config.toml must be copied so the instance can edit its own settings",
+    !fs.existsSync(path.join(to, "config.toml")),
+    "config.toml must not be copied by default",
   );
   assert.ok(
     !fs.existsSync(path.join(to, "auth-refresh-state.json")),
     "derived auth failure state must not be inherited",
   );
   assert.ok(inherited.includes("auth.json"));
+  assert.ok(!inherited.includes("config.toml"));
+
+  const to2 = path.join(sandbox, "instance-with-config");
+  const inherited2 = inheritCredentials(from, to2, true);
+  assert.ok(
+    !fs.lstatSync(path.join(to2, "config.toml")).isSymbolicLink(),
+    "config.toml must be copied so the instance can edit its own settings",
+  );
+  assert.equal(fs.readFileSync(path.join(to2, "config.toml"), "utf8"), "[auth]\n");
+  assert.ok(inherited2.includes("config.toml"));
 
   // 任一侧的轮换都必须对另一侧可见。
   fs.writeFileSync(path.join(from, "auth.json"), '{"refresh":"v2"}');

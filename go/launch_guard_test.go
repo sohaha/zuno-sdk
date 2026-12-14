@@ -35,7 +35,7 @@ func TestInheritCredentialsSymlinksSharedFiles(t *testing.T) {
 	t.Setenv("HOME", userHome)
 	t.Setenv("ZUNO_APP_CONFIG_DIR", filepath.Join(userHome, "appconfig"))
 
-	// 共享文件应是符号链接，副本文件应是真实文件。
+	// 共享文件应是符号链接；config.toml 默认不复制，需显式开启。
 	if err := os.WriteFile(filepath.Join(userHome, "auth.json"), []byte("token"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -47,8 +47,8 @@ func TestInheritCredentialsSymlinksSharedFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(inherited) != 2 {
-		t.Fatalf("应继承 2 个文件，得到 %v", inherited)
+	if len(inherited) != 1 || inherited[0] != "auth.json" {
+		t.Fatalf("默认应只继承 auth.json，得到 %v", inherited)
 	}
 
 	linkInfo, err := os.Lstat(filepath.Join(instanceHome, "auth.json"))
@@ -58,8 +58,19 @@ func TestInheritCredentialsSymlinksSharedFiles(t *testing.T) {
 	if linkInfo.Mode()&os.ModeSymlink == 0 {
 		t.Fatal("auth.json 应是符号链接（共享 token 轮转记录）")
 	}
+	if _, err := os.Lstat(filepath.Join(instanceHome, "config.toml")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("默认不应复制 config.toml，得到 err=%v", err)
+	}
 
-	copyInfo, err := os.Lstat(filepath.Join(instanceHome, "config.toml"))
+	instanceHome2 := t.TempDir()
+	inherited2, err := InheritCredentialsWithOptions(userHome, instanceHome2, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inherited2) != 2 {
+		t.Fatalf("开启继承配置后应继承 2 个文件，得到 %v", inherited2)
+	}
+	copyInfo, err := os.Lstat(filepath.Join(instanceHome2, "config.toml"))
 	if err != nil {
 		t.Fatal(err)
 	}

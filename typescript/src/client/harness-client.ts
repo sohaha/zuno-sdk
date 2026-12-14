@@ -42,6 +42,9 @@ import {
 export type { Transport } from "./connection-core.js";
 export type { GlobalEventsOptions } from "../session/global-event-stream.js";
 
+/** 全局技能模式（会话级）。 */
+export type GlobalSkillsMode = "on" | "zuno-home-only" | "off";
+
 export interface RuntimeInfo {
   server: string;
   protocolVersion: number;
@@ -390,8 +393,9 @@ export class ZunoClient extends ClientCore {
       },
       "attached",
     );
-    if (tools) await this.configureTools(frame.session.session_id, tools);
-    return frame.session;
+    const session = frame.session;
+    if (tools) await this.configureTools(session.session_id, tools);
+    return session;
   }
 
   private requireSessionTools(): void {
@@ -649,6 +653,11 @@ export class ZunoClient extends ClientCore {
       { req: "runtime_command", session_id: sessionId, command, args }, "runtime_command_result",
     );
     return { session_id: frame.session_id, command: frame.command, data: frame.data, message: frame.message };
+  }
+
+  /** 设置会话级全局技能模式（on / zuno-home-only / off）。 */
+  async setGlobalSkillsMode(sessionId: string, mode: GlobalSkillsMode): Promise<void> {
+    await this.runtimeCommand(sessionId, "set_global_agents_skills", [mode]);
   }
 
   /** 通过运行时压缩交接创建新会话，保留父会话。 */

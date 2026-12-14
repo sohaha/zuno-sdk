@@ -37,8 +37,12 @@ var credentialFiles = []string{
 	"gemini_oauth.json",
 	"google_oauth.json",
 	"google_credentials.json",
-	"config.toml",
 }
+
+// configCredentialFile 是可选继承的用户配置文件。
+// 默认不复制：config.toml 可能包含不适合临时实例的本机配置。
+// 显式开启 InheritConfig 时才复制。
+const configCredentialFile = "config.toml"
 
 // sharedFiles 是必须与用户的 home 共享而非复制的凭据。
 //
@@ -47,9 +51,7 @@ var credentialFiles = []string{
 var sharedFiles = func() map[string]bool {
 	set := map[string]bool{}
 	for _, name := range credentialFiles {
-		if name != "config.toml" {
-			set[name] = true
-		}
+		set[name] = true
 	}
 	return set
 }()
@@ -122,6 +124,11 @@ type LaunchOptions struct {
 	// 但这也意味着嵌入的应用会消耗用户的 provider 配额，
 	// 传 false 可空启动并自行提供凭据。
 	InheritLogins *bool
+	// InheritConfig 复制用户 ~/.zuno/config.toml 到实例 home。默认 false。
+	//
+	// config.toml 可能包含本机路径、代理或其他不适合临时实例的配置，
+	// 因此默认不复制；需要复用用户配置时显式开启。
+	InheritConfig bool
 	// Binary 是 zuno 二进制路径。默认为下载缓存的运行时，其次是 PATH 上的 zuno。
 	Binary string
 	// BinaryUpdate controls whether launch checks for a newer zuno binary before start.
@@ -223,7 +230,7 @@ func Launch(ctx context.Context, options LaunchOptions) (*LaunchedInstance, erro
 	}
 
 	if options.inheritLogins() {
-		if _, err := InheritCredentials(UserZunoHome(), zunoHome); err != nil {
+		if _, err := InheritCredentialsWithOptions(UserZunoHome(), zunoHome, options.InheritConfig); err != nil {
 			if ephemeral {
 				removeInstanceHome(zunoHome)
 			}
@@ -412,15 +419,23 @@ func isNotFound(err error) bool {
 
 // InheritCredentials 把用户的 provider 登录态交给启动的实例。
 //
+// 默认不复制 config.toml；需要时使用 InheritCredentialsWithOptions。
+func InheritCredentials(fromHome, toHome string) ([]string, error) {
+	return InheritCredentialsWithOptions(fromHome, toHome, false)
+}
+
+// InheritCredentialsWithOptions 把用户的 provider 登录态交给启动的实例。
+//
 // 凭据文件用符号链接共享，token 轮转才能保持一致；
-// 其他文件复制，让实例可以修改自己的配置而不动用户的。副本仅属主可访问。
+// config.toml 在 inheritConfig 为 true 时复制，让实例可以修改自己的配置而不动用户的。
+// 副本仅属主可访问。
 //
 // 返回实际继承到的名字列表，让调用方能区分"什么都没继承"和"继承到了东西"。
 //
 // 凭据文件只能共享不能复制，所以链接失败会返回错误而不是跳过：
 // 一个没有凭据却“启动成功”的实例，只会在第一次请求时以难懂的鉴权错误暴露出来，
 // 与 Rust SDK 的 inherit_credentials 一致。
-func InheritCredentials(fromHome, toHome string) ([]string, error) {
+func InheritCredentialsWithOptions(fromHome, toHome string, inheritConfig bool) ([]string, error) {
 	if err := os.MkdirAll(toHome, 0o700); err != nil {
 		return nil, wrapError("invalid_instance_home", "无法创建实例 home", err)
 	}
@@ -453,6 +468,17 @@ func InheritCredentials(fromHome, toHome string) ([]string, error) {
 			}
 		}
 		inherited = append(inherited, name)
+	}
+
+	if inheritConfig {
+		source := filepath.Join(fromHome, configCredentialFile)
+		if zfile.FileExist(source) {
+			destination := filepath.Join(toHome, configCredentialFile)
+			if err := copyFileMode(source, destination, 0o600); err != nil {
+				return nil, wrapError("credential_inherit_failed", "无法复制 "+configCredentialFile+" 到实例 home", err)
+			}
+			inherited = append(inherited, configCredentialFile)
+		}
 	}
 
 	// zuno 的 provider env 文件在它的平台配置目录里，ZUNO_HOME 会把它

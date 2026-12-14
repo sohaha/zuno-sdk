@@ -9,7 +9,35 @@
 export const API_VERSION_MAJOR = 1;
 export const API_VERSION_MINOR = 13;
 
-export type RuntimeCommand = "skills" | "context" | "info" | "cache" | "memory" | "swarm" | "agents" | "subagent_model" | "autoreview" | "autojudge" | "transport" | "fast" | "overnight" | "productivity" | "premium" | "provider_test_coverage" | "refresh_model_list" | "continue" | "resume_all" | "remote" | "server_reload" | "review" | "judge" | "subagent" | "auth" | "logout";
+export type RuntimeCommand =
+  | "skills"
+  | "context"
+  | "info"
+  | "cache"
+  | "memory"
+  | "swarm"
+  | "agents"
+  | "subagent_model"
+  | "autoreview"
+  | "autojudge"
+  | "transport"
+  | "fast"
+  | "overnight"
+  | "productivity"
+  | "premium"
+  | "provider_test_coverage"
+  | "refresh_model_list"
+  | "continue"
+  | "resume_all"
+  | "remote"
+  | "server_reload"
+  | "review"
+  | "judge"
+  | "subagent"
+  | "auth"
+  | "logout"
+  | "set_global_agents_skills"
+  | (string & {});
 
 export type PermissionDecision = "allow" | "allow_always" | "deny";
 

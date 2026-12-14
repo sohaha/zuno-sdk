@@ -39,6 +39,7 @@ const (
 	CodeUnexpectedReply      = "unexpected_reply"
 	CodeFrameTooLarge        = "frame_too_large"
 	CodeInvalidOption        = "invalid_option"
+	CodeInvalidRequest       = "invalid_request"
 	CodeUnsupported          = "unsupported"
 	CodeUnsupportedTransport = "unsupported_transport"
 	CodeBusy                 = "busy"
