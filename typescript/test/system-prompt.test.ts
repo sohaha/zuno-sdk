@@ -135,3 +135,37 @@ test("createSession forwards provider channel and builtin-skill switches", async
   assert.equal(Object.hasOwn(requests[0], "disable_builtin_skills"), false);
   assert.equal(Object.hasOwn(requests[0], "disable_global_skills"), false);
 });
+
+for (const supported of [false, true]) {
+  test(`createSession parent_agents_md capability: ${supported}`, async (t) => {
+    const requests: any[] = [];
+    const server = await startMockHarness({
+      capabilities: supported ? ["sessions", "parent_agents_md"] : ["sessions"],
+      onRequest(req, send) {
+        requests.push(req);
+        send({ v: 1, reply_to: req.id, ev: "attached", session: { session_id: "created" } });
+      },
+    });
+    t.after(() => server.close());
+    const client = await ZunoClient.connect({ socketPath: server.socketPath });
+    t.after(() => client.close());
+    if (!supported) {
+      await assert.rejects(client.createSession({ parentAgentsMD: true }), { code: "unsupported" });
+      assert.equal(requests.length, 0);
+      return;
+    }
+    await client.createSession({ parentAgentsMD: true });
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].parent_agents_md, true);
+    assert.equal(Object.hasOwn(requests[0], "parentAgentsMD"), false);
+
+    // 缺省或显式 false 时不携带字段，保持旧运行时的线上形状。
+    requests.length = 0;
+    await client.createSession({ parentAgentsMD: false });
+    await client.createSession({});
+    assert.equal(requests.length, 2);
+    for (const wire of requests) {
+      assert.equal(Object.hasOwn(wire, "parent_agents_md"), false);
+    }
+  });
+}

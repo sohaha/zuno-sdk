@@ -17,6 +17,10 @@ session, err := client.CreateSession(ctx, zuno.CreateSessionOptions{
 
 zuno harness API（协议 v1）的 Go SDK，用于在 Go 应用中连接、驱动 zuno 会话并消费事件流。
 
+## 父目录 AGENTS.md
+
+`ParentAgentsMD: true` 让新会话额外读取工作目录父级（向上到最近的 `.git` 目录）的 `AGENTS.md`，适合单仓里的子项目继承仓库根约定。它是会话级创建期覆盖，默认 `false`（只读当前目录）；旧运行时未宣告 `parent_agents_md` 能力时返回 `CodeUnsupported`。
+
 ## 安装
 
 ```bash

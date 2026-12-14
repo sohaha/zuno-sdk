@@ -31,6 +31,23 @@ session, err := client.CreateSession(ctx, zuno.CreateSessionOptions{BasePrompt: 
 
 基础提示词为空字符串、纯空白或同时设置了完整提示词（即使后者为空）时，SDK 返回 `invalid_option`。运行时未声明 `base_prompt` 能力时返回 `unsupported`。这两种情况都不会发送创建请求。
 
+## 创建会话时读取父目录 AGENTS.md
+
+`parentAgentsMD`（Go：`ParentAgentsMD`，协议：`parent_agents_md`）让新会话额外读取工作目录父级目录的 `AGENTS.md`。向上查找只走到最近的 `.git` 目录（含该目录），所以单仓（monorepo）里嵌套的子项目能拿到仓库根的工作约定，而仓库之外的 `AGENTS.md` 不会被带进来。父目录约定排在项目自身约定之前，并与 `~/AGENTS.md` 按真实路径去重。
+
+```ts
+const session = await client.createSession({ workingDir: "/repo/crates/api", parentAgentsMD: true });
+```
+
+```go
+session, err := client.CreateSession(ctx, zuno.CreateSessionOptions{
+    WorkingDir:     "/repo/crates/api",
+    ParentAgentsMD: true,
+})
+```
+
+该选项是会话级创建期覆盖，不写全局配置，会随会话持久化以便恢复。省略或传 `false` 时保持原有行为，只读取工作目录自身的 `AGENTS.md`。运行时未声明 `parent_agents_md` 能力时 SDK 返回 `unsupported`，不会发送创建请求。
+
 ## 接入方式
 
 - **嵌入私有实例（推荐）**：启动独立的 zuno 实例，拥有独立状态、会话与连接生命周期，适合集成到应用中。

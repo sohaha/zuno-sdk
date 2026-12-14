@@ -99,6 +99,9 @@ type CreateSessionOptions struct {
 	// BasePrompt 替换整组基础提示模块，保留 AGENTS.md、技能等上下文。
 	// 不能是空白文本，也不能与 SystemPrompt 同时设置。
 	BasePrompt *string
+	// ParentAgentsMD 额外读取工作目录父级（向上到最近的 .git 目录）的
+	// AGENTS.md。会话级、不写全局配置；false 保持只读当前目录的原有行为。
+	ParentAgentsMD bool
 	// ProviderChannel 是创建期临时渠道（与 CLI --channel-* 同语义）：
 	// 本会话绑定到这个一次性渠道而不是 daemon 默认 provider。
 	// 仅新建会话生效。
@@ -142,6 +145,9 @@ func (c *Client) CreateSession(ctx context.Context, opts CreateSessionOptions) (
 	if opts.Filesystem != nil && !c.Supports("filesystem_policy") {
 		return SessionInfo{}, newError(CodeUnsupported, "此运行时不支持 filesystem_policy，请更新 daemon 和 API bridge")
 	}
+	if opts.ParentAgentsMD && !c.Supports("parent_agents_md") {
+		return SessionInfo{}, newError(CodeUnsupported, "此运行时不支持 parent_agents_md，请更新 daemon 和 API bridge")
+	}
 	if opts.Tools != nil {
 		if !c.Supports("session_tools") {
 			return SessionInfo{}, newError(CodeUnsupported, "此 harness 不支持 session_tools。请更新 zuno 运行时和 API bridge。")
@@ -159,6 +165,9 @@ func (c *Client) CreateSession(ctx context.Context, opts CreateSessionOptions) (
 	}
 	if opts.BasePrompt != nil {
 		body["base_prompt"] = *opts.BasePrompt
+	}
+	if opts.ParentAgentsMD {
+		body["parent_agents_md"] = true
 	}
 	if opts.ProviderChannel != nil {
 		body["provider_channel"] = opts.ProviderChannel

@@ -55,3 +55,39 @@ func TestCreateSessionBasePrompt(t *testing.T) {
 		t.Fatal("unexpected system_prompt")
 	}
 }
+
+func TestCreateSessionParentAgentsMD(t *testing.T) {
+	h := newMockHarness(t)
+	ctx := context.Background()
+	client, err := Connect(ctx, ConnectOptions{SocketPath: socketPathOf(h)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	_, err = client.CreateSession(ctx, CreateSessionOptions{ParentAgentsMD: true})
+	var sdkErr *HarnessError
+	if !errors.As(err, &sdkErr) || sdkErr.Code != CodeUnsupported {
+		t.Fatalf("want %s, got %v", CodeUnsupported, err)
+	}
+	client.capabilities = append(client.capabilities, "parent_agents_md")
+	if _, err := client.CreateSession(ctx, CreateSessionOptions{ParentAgentsMD: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.CreateSession(ctx, CreateSessionOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var requests []map[string]any
+	for _, req := range h.requests {
+		if req["req"] == "create_session" {
+			requests = append(requests, req)
+		}
+	}
+	if len(requests) != 2 || requests[0]["parent_agents_md"] != true {
+		t.Fatalf("unexpected requests: %v", requests)
+	}
+	if _, ok := requests[1]["parent_agents_md"]; ok {
+		t.Fatal("unexpected parent_agents_md on default options")
+	}
+}
