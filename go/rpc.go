@@ -75,7 +75,8 @@ func (c *Client) SetRetentionPolicy(ctx context.Context, archiveAfterDays int) e
 	return err
 }
 
-// GlobalSkillsMode 是会话级全局技能模式（只作用于本会话，不写全局配置）。
+// GlobalSkillsMode 是全局技能模式。创建期作为会话级覆盖（只影响本会话），
+// 运行时 SetGlobalSkillsMode 则持久化为全局默认。
 // on：加载并广播全部机器级技能；zuno-home-only：仅保留 ~/.zuno/skills；off：禁用全局技能自动广播。
 type GlobalSkillsMode string
 
@@ -576,7 +577,9 @@ func (c *Client) RuntimeCommand(ctx context.Context, sessionID, command string, 
 	}, nil
 }
 
-// SetGlobalSkillsMode 设置会话级全局技能模式（on / zuno-home-only / off）。
+// SetGlobalSkillsMode 设置全局默认技能模式（on / zuno-home-only / off）。
+// 会持久化到配置并重载全局注册表，影响后续会话；创建期按会话覆盖请用
+// CreateSessionOptions.GlobalSkillsMode。
 func (c *Client) SetGlobalSkillsMode(ctx context.Context, sessionID string, mode GlobalSkillsMode) error {
 	_, err := c.RuntimeCommand(ctx, sessionID, "set_global_agents_skills", []string{string(mode)})
 	return err

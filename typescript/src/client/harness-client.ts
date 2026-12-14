@@ -669,7 +669,8 @@ export class ZunoClient extends ClientCore {
     return { session_id: frame.session_id, command: frame.command, data: frame.data, message: frame.message };
   }
 
-  /** 设置会话级全局技能模式（on / zuno-home-only / off）。 */
+  /** 设置全局默认技能模式（on / zuno-home-only / off）。会持久化配置并影响后续会话；
+   * 创建期按会话覆盖请用 `CreateSessionOptions.globalSkillsMode`。 */
   async setGlobalSkillsMode(sessionId: string, mode: GlobalSkillsMode): Promise<void> {
     await this.runtimeCommand(sessionId, "set_global_agents_skills", [mode]);
   }
