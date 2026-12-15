@@ -219,10 +219,13 @@ export type ApiRequest =
       filesystem?: { read_roots: string[] };
       working_dir?: string;
       system_prompt?: string;
+      parent_agents_md?: boolean;
       provider_channel?: ProviderChannelSpec;
       disable_builtin_skills?: boolean;
       disable_global_skills?: boolean;
       global_skills_mode?: GlobalSkillsMode;
+      disabled_tools?: string[];
+      role_non_inheritable?: boolean;
       role?: string;
       model?: string;
     }
