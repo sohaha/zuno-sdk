@@ -115,10 +115,10 @@ test("createSession forwards provider channel and builtin-skill switches", async
   requests.length = 0;
   await client.createSession({
     disableGlobalSkills: true,
-    globalSkillsMode: "zuno-home-only",
+    globalSkillsMode: "only",
   });
   assert.equal(requests.length, 1);
-  assert.equal(requests[0].global_skills_mode, "zuno-home-only");
+  assert.equal(requests[0].global_skills_mode, "only");
   assert.equal(Object.hasOwn(requests[0], "disable_global_skills"), false);
 
   await client.setGlobalSkillsMode("created", "off");

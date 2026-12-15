@@ -169,7 +169,7 @@ export interface CreateSessionOptions {
    * 用户与项目技能不受影响。 */
   disableBuiltinSkills?: boolean;
   /** 创建期全局技能模式（会话级，不写全局配置）。仅新建会话生效：
-   * `on` 加载全部机器级技能；`zuno-home-only` 仅保留 `~/.zuno/skills`；
+   * `on` 加载全部机器级技能；`only` 仅保留 `~/.zuno/skills`；
    * `off` 禁用全部机器级全局技能。优先级高于 `disableGlobalSkills`。 */
   globalSkillsMode?: GlobalSkillsMode;
   /** 兼容的创建期禁用全局技能布尔：仅当 `globalSkillsMode` 未设置（默认
@@ -677,7 +677,7 @@ export class ZunoClient extends ClientCore {
     return { session_id: frame.session_id, command: frame.command, data: frame.data, message: frame.message };
   }
 
-  /** 设置全局默认技能模式（on / zuno-home-only / off）。会持久化配置并影响后续会话；
+  /** 设置全局默认技能模式（on / only / off）。会持久化配置并影响后续会话；
    * 创建期按会话覆盖请用 `CreateSessionOptions.globalSkillsMode`。 */
   async setGlobalSkillsMode(sessionId: string, mode: GlobalSkillsMode): Promise<void> {
     await this.runtimeCommand(sessionId, "set_global_agents_skills", [mode]);

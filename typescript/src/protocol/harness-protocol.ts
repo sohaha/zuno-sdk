@@ -9,8 +9,8 @@
 export const API_VERSION_MAJOR = 1;
 export const API_VERSION_MINOR = 13;
 
-/** 会话级全局技能模式：on 全部机器级技能，zuno-home-only 仅 ~/.zuno/skills，off 禁用。 */
-export type GlobalSkillsMode = "on" | "zuno-home-only" | "off";
+/** 会话级全局技能模式：on 全部机器级技能，only 仅 ~/.zuno/skills，off 禁用。 */
+export type GlobalSkillsMode = "on" | "only" | "off";
 
 export type RuntimeCommand =
   | "skills"

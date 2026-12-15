@@ -77,12 +77,12 @@ func (c *Client) SetRetentionPolicy(ctx context.Context, archiveAfterDays int) e
 
 // GlobalSkillsMode 是全局技能模式。创建期作为会话级覆盖（只影响本会话），
 // 运行时 SetGlobalSkillsMode 则持久化为全局默认。
-// on：加载并广播全部机器级技能；zuno-home-only：仅保留 ~/.zuno/skills；off：禁用全局技能自动广播。
+// on：加载并广播全部机器级技能；only：仅保留 ~/.zuno/skills；off：禁用全局技能自动广播。
 type GlobalSkillsMode string
 
 const (
 	GlobalSkillsModeOn           GlobalSkillsMode = "on"
-	GlobalSkillsModeZunoHomeOnly GlobalSkillsMode = "zuno-home-only"
+	GlobalSkillsModeOnly GlobalSkillsMode = "only"
 	GlobalSkillsModeOff          GlobalSkillsMode = "off"
 )
 
@@ -118,7 +118,7 @@ type CreateSessionOptions struct {
 	DisableGlobalSkills bool
 	// GlobalSkillsMode 创建期全局技能模式（会话级，不写入全局配置）。
 	// 直接随创建请求生效，优先级高于 DisableGlobalSkills。
-	// 可选值：on / zuno-home-only / off。
+	// 可选值：on / only / off。
 	GlobalSkillsMode GlobalSkillsMode
 	// DisabledTools 创建期额外禁用的工具名。会话级、不写配置，子代理不继承。
 	DisabledTools []string
@@ -180,7 +180,7 @@ func (c *Client) CreateSession(ctx context.Context, opts CreateSessionOptions) (
 	}
 	disableGlobalSkills := opts.DisableGlobalSkills
 	// 三态模式直接透传给 daemon 的会话级 `global_skills_mode`（on/only/off 的
-	// 字符串线格式）；zuno-home-only 不能用布尔表达，误折成 `disable` 会连同
+	// 字符串线格式）；only 不能用布尔表达，误折成 `disable` 会连同
 	// `~/.zuno/skills` 一起裁掉。模式缺省时才回退到兼容布尔。
 	globalSkillsMode := ""
 	switch strings.ToLower(strings.TrimSpace(string(opts.GlobalSkillsMode))) {
@@ -189,10 +189,10 @@ func (c *Client) CreateSession(ctx context.Context, opts CreateSessionOptions) (
 	case "off", "false", "0", "no":
 		globalSkillsMode = "off"
 	case "zuno-home-only", "zuno_home_only", "home-only", "home_only", "only", "home":
-		globalSkillsMode = "zuno-home-only"
+		globalSkillsMode = "only"
 	case "":
 	default:
-		return SessionInfo{}, newError(CodeInvalidRequest, "未知 GlobalSkillsMode: "+string(opts.GlobalSkillsMode)+"（可用 on|zuno-home-only|off）")
+		return SessionInfo{}, newError(CodeInvalidRequest, "未知 GlobalSkillsMode: "+string(opts.GlobalSkillsMode)+"（可用 on|only|off）")
 	}
 	if globalSkillsMode != "" {
 		body["global_skills_mode"] = globalSkillsMode
@@ -210,8 +210,22 @@ func (c *Client) CreateSession(ctx context.Context, opts CreateSessionOptions) (
 	if opts.Role != "" {
 		body["role"] = opts.Role
 	}
+	// 调试日志脱敏：api_key/token/secret/password/authorization 会被 redacted。
+	// system_prompt 按 debug 要求完整打印（不截断敏感密钥字段）。
+	// 说明：当前 harness create_session/attached 协议未返回 daemon 组装后的内置系统提示词，
+	// SDK 仅能打印调用方传入的 system_prompt 与会话参数；若后续协议暴露可再补充。
+	if c.debug {
+		logBody := redactDebugMap(body)
+		c.debugf("CreateSession request: %s", summarizeDebugValue(logBody))
+		if opts.SystemPrompt != nil {
+			c.debugf("CreateSession system_prompt(len=%d): %s", len(*opts.SystemPrompt), *opts.SystemPrompt)
+		} else {
+			c.debugf("CreateSession system_prompt: <nil>")
+		}
+	}
 	frame, err := c.expectReply(ctx, body, "attached")
 	if err != nil {
+		c.debugf("CreateSession error: %v", err)
 		return SessionInfo{}, err
 	}
 	var reply struct {
@@ -221,6 +235,10 @@ func (c *Client) CreateSession(ctx context.Context, opts CreateSessionOptions) (
 		return SessionInfo{}, wrapError("decode_failed", "解析 attached 失败", err)
 	}
 	info := reply.Session
+	c.debugf("CreateSession attached: session=%s model=%s provider=%s status=%s", info.SessionID, opts.Model, func() string {
+		if opts.ProviderChannel != nil { return opts.ProviderChannel.ChannelType }
+		return ""
+	}(), info.Status)
 	if opts.Tools != nil {
 		if err := c.ConfigureTools(ctx, info.SessionID, *opts.Tools); err != nil {
 			return SessionInfo{}, err
@@ -309,6 +327,11 @@ func (c *Client) ConfigureTools(ctx context.Context, sessionID string, options S
 	if err != nil {
 		return err
 	}
+	customNames := make([]string, 0, len(prepared.wire.Custom))
+	for _, t := range prepared.wire.Custom {
+		customNames = append(customNames, t.Name)
+	}
+	c.debugf("ConfigureTools start: session=%s enabled=%v disabled=%v custom=%v", sessionID, prepared.wire.Enabled, prepared.wire.Disabled, customNames)
 	_, err = c.expectReply(ctx, map[string]any{
 		"req":        "configure_tools",
 		"session_id": sessionID,
@@ -320,9 +343,11 @@ func (c *Client) ConfigureTools(ctx context.Context, sessionID string, options S
 		if errors.As(err, &herr) && (herr.Code == CodeTimeout || herr.Code == CodeUnexpectedReply) {
 			_ = c.Close()
 		}
+		c.debugf("ConfigureTools error: session=%s err=%v", sessionID, err)
 		return err
 	}
 	c.toolCbs.activate(sessionID, prepared)
+	c.debugf("ConfigureTools ok: session=%s", sessionID)
 	return nil
 }
 
@@ -340,6 +365,13 @@ func (c *Client) ListTools(ctx context.Context, sessionID string) ([]SessionTool
 		if err := json.Unmarshal(raw, &tools); err != nil {
 			return nil, wrapError("decode_failed", "解析 tools 失败", err)
 		}
+	}
+	if c.debug {
+		names := make([]string, 0, len(tools))
+		for _, t := range tools {
+			names = append(names, t.Name)
+		}
+		c.debugf("ListTools: session=%s count=%d names=%v", sessionID, len(names), names)
 	}
 	return tools, nil
 }
@@ -376,17 +408,30 @@ func (c *Client) SendMessage(ctx context.Context, sessionID, content string, opt
 		"content":    content,
 		"images":     images,
 	}
+	c.debugf("SendMessage start: session=%s len=%d images=%d no_reply=%v wait_for_accept=%v content=%q", sessionID, len(content), len(images), options.NoReply, options.WaitForAccept == nil || *options.WaitForAccept, truncateDebug(content, 4000))
 	if options.NoReply {
 		body["no_reply"] = true
 		_, err := c.requestOk(ctx, body)
+		if err != nil {
+			c.debugf("SendMessage no_reply error: session=%s err=%v", sessionID, err)
+		} else {
+			c.debugf("SendMessage no_reply ok: session=%s", sessionID)
+		}
 		return err
 	}
 	if options.SystemReminder != "" && strings.TrimSpace(options.SystemReminder) != "" {
 		body["system_reminder"] = options.SystemReminder
+		c.debugf("SendMessage system_reminder: session=%s len=%d content=%q", sessionID, len(options.SystemReminder), truncateDebug(options.SystemReminder, 4000))
 	}
 	accepted := options.WaitForAccept == nil || *options.WaitForAccept
 	if !accepted {
-		return c.notify(body)
+		err := c.notify(body)
+		if err != nil {
+			c.debugf("SendMessage notify error: session=%s err=%v", sessionID, err)
+		} else {
+			c.debugf("SendMessage notify sent: session=%s", sessionID)
+		}
+		return err
 	}
 	acceptTimeout := options.AcceptTimeout
 	if acceptTimeout == 0 {
@@ -395,6 +440,7 @@ func (c *Client) SendMessage(ctx context.Context, sessionID, content string, opt
 	sub := c.Subscribe()
 	defer sub.Close()
 	if err := c.notify(body); err != nil {
+		c.debugf("SendMessage notify error: session=%s err=%v", sessionID, err)
 		return err
 	}
 	deadline := time.Now().Add(acceptTimeout)
@@ -404,11 +450,16 @@ func (c *Client) SendMessage(ctx context.Context, sessionID, content string, opt
 		event, ok := sub.Next(child)
 		if !ok {
 			if ctx.Err() != nil {
-				return wrapError(CodeTimeout, "等待 message_accepted 被取消", ctx.Err())
+				err := wrapError(CodeTimeout, "等待 message_accepted 被取消", ctx.Err())
+				c.debugf("SendMessage accept cancelled: session=%s err=%v", sessionID, err)
+				return err
 			}
-			return newError(CodeTimeout, "等待 message_accepted 超时")
+			err := newError(CodeTimeout, "等待 message_accepted 超时")
+			c.debugf("SendMessage accept timeout: session=%s err=%v", sessionID, err)
+			return err
 		}
 		if event.Kind == "message_accepted" && event.SessionID == sessionID {
+			c.debugf("SendMessage accepted: session=%s", sessionID)
 			return nil
 		}
 	}
@@ -586,7 +637,7 @@ func (c *Client) RuntimeCommand(ctx context.Context, sessionID, command string, 
 	}, nil
 }
 
-// SetGlobalSkillsMode 设置全局默认技能模式（on / zuno-home-only / off）。
+// SetGlobalSkillsMode 设置全局默认技能模式（on / only / off）。
 // 会持久化到配置并重载全局注册表，影响后续会话；创建期按会话覆盖请用
 // CreateSessionOptions.GlobalSkillsMode。
 func (c *Client) SetGlobalSkillsMode(ctx context.Context, sessionID string, mode GlobalSkillsMode) error {
