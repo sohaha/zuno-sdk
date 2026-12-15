@@ -62,6 +62,7 @@ type RunOptions struct {
 // Text 包含回合内所有叙述。只要最后一条分帧助手消息用 FinalText。
 // 流式消费方应改用 SubscribeSession。
 func (c *Client) Run(ctx context.Context, sessionID, content string, options RunOptions) (*TurnResult, error) {
+	c.debugf("Run start: session=%s content=%q images=%d auto_approve=%v", sessionID, truncateDebug(content, 4000), len(options.Images), options.AutoApprove)
 	sub := c.SubscribeSession(sessionID)
 	defer sub.Close()
 
@@ -71,6 +72,7 @@ func (c *Client) Run(ctx context.Context, sessionID, content string, options Run
 		WaitForAccept: &waitAccept,
 	})
 	if err != nil {
+		c.debugf("Run send error: session=%s err=%v", sessionID, err)
 		return nil, err
 	}
 
@@ -166,9 +168,14 @@ func (c *Client) Run(ctx context.Context, sessionID, content string, options Run
 			result.StopReason = event.Str("reason")
 			result.StopMessage = event.Str("message")
 		case "turn_done":
-			return finish(), nil
+			out := finish()
+			c.debugf("Run done: session=%s final_len=%d tool_calls=%d usage=%v stop_reason=%s", sessionID, len(out.FinalText), len(out.ToolCalls), out.Usage, out.StopReason)
+			c.debugf("Run final_text: session=%s text=%q", sessionID, truncateDebug(out.FinalText, 8000))
+			return out, nil
 		case "error":
-			return nil, newError(event.Str("code"), event.Str("message"))
+			err := newError(event.Str("code"), event.Str("message"))
+			c.debugf("Run error event: session=%s err=%v", sessionID, err)
+			return nil, err
 		}
 	}
 }

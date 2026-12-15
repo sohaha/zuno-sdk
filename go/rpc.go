@@ -91,14 +91,11 @@ type CreateSessionOptions struct {
 	// Filesystem 只读目录策略，nil 继承，空列表拒绝全部。
 	Filesystem *FilesystemPolicy
 	WorkingDir string
-	// SystemPrompt 替换整个组装好的系统提示词，而不只是其中的基础文本部分。
-	// 默认指令和组装得到的指令/上下文追加内容不会再附加。
+	// SystemPrompt 替换整个组装好的系统提示词的基础身份层。
+	// 默认指令中的身份/基础层被替换后，AGENTS.md、技能目录等模块仍按会话能力门控注入。
 	// 创建后不可变，并由运行时持久化以便恢复。
 	// 省略则走正常的提示词组装；空字符串表示显式覆盖为无文本。
 	SystemPrompt *string
-	// BasePrompt 替换整组基础提示模块，保留 AGENTS.md、技能等上下文。
-	// 不能是空白文本，也不能与 SystemPrompt 同时设置。
-	BasePrompt *string
 	// ParentAgentsMD 额外读取工作目录父级（向上到最近的 .git 目录）的
 	// AGENTS.md。会话级、不写全局配置；false 保持只读当前目录的原有行为。
 	ParentAgentsMD bool
@@ -134,14 +131,6 @@ type CreateSessionOptions struct {
 
 // CreateSession 创建一个会话并附着它。
 func (c *Client) CreateSession(ctx context.Context, opts CreateSessionOptions) (SessionInfo, error) {
-	if opts.BasePrompt != nil {
-		if opts.SystemPrompt != nil || strings.TrimSpace(*opts.BasePrompt) == "" {
-			return SessionInfo{}, newError(CodeInvalidOption, "BasePrompt 不能为空或纯空白，也不能与 SystemPrompt 同时设置")
-		}
-		if !c.Supports("base_prompt") {
-			return SessionInfo{}, newError(CodeUnsupported, "此运行时不支持 base_prompt，请更新 daemon 和 API bridge")
-		}
-	}
 	if opts.Filesystem != nil && !c.Supports("filesystem_policy") {
 		return SessionInfo{}, newError(CodeUnsupported, "此运行时不支持 filesystem_policy，请更新 daemon 和 API bridge")
 	}
@@ -162,9 +151,6 @@ func (c *Client) CreateSession(ctx context.Context, opts CreateSessionOptions) (
 	}
 	if opts.SystemPrompt != nil {
 		body["system_prompt"] = *opts.SystemPrompt
-	}
-	if opts.BasePrompt != nil {
-		body["base_prompt"] = *opts.BasePrompt
 	}
 	if opts.ParentAgentsMD {
 		body["parent_agents_md"] = true

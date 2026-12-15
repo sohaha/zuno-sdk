@@ -31,39 +31,8 @@ for (const { name, options, prompt, workingDir } of cases) {
     assert.equal(wire.req, "create_session");
     assert.equal(wire.working_dir, workingDir);
     assert.equal(wire.system_prompt, prompt);
-    assert.equal(Object.hasOwn(wire, "base_prompt"), false);
     assert.equal(Object.hasOwn(wire, "system_prompt"), prompt !== undefined);
     assert.equal(Object.hasOwn(wire, "systemPrompt"), false);
-  });
-}
-
-for (const supported of [false, true]) {
-  test(`createSession base_prompt capability: ${supported}`, async (t) => {
-    const requests: any[] = [];
-    const server = await startMockHarness({
-      capabilities: supported ? ["sessions", "base_prompt"] : ["sessions"],
-      onRequest(req, send) {
-        requests.push(req);
-        send({ v: 1, reply_to: req.id, ev: "attached", session: { session_id: "created" } });
-      },
-    });
-    t.after(() => server.close());
-    const client = await ZunoClient.connect({ socketPath: server.socketPath });
-    t.after(() => client.close());
-    const basePrompt = "  审阅代码。\nλ\n";
-    for (const options of [{ basePrompt: "" }, { basePrompt: " \t\n" }, { basePrompt, systemPrompt: "" }]) {
-      await assert.rejects(client.createSession(options), { code: "invalid_option" });
-    }
-    if (!supported) {
-      await assert.rejects(client.createSession({ basePrompt }), { code: "unsupported" });
-      assert.equal(requests.length, 0);
-      return;
-    }
-    await client.createSession({ basePrompt });
-    assert.equal(requests.length, 1);
-    assert.equal(requests[0].base_prompt, basePrompt);
-    assert.equal(Object.hasOwn(requests[0], "system_prompt"), false);
-    assert.equal(Object.hasOwn(requests[0], "basePrompt"), false);
   });
 }
 

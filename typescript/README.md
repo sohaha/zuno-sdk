@@ -81,7 +81,7 @@ for await (const event of client.events(session.session_id)) {
 ## 常用能力
 
 - **会话**：`createSession` / `listSessions` / `attachSession` / `deleteSession` / `renameSession`
-  - `createSession({ basePrompt: "你是项目维护者。" })` 替换整组基础提示模块，保留 `AGENTS.md`、技能等上下文。旧运行时未声明 `base_prompt` 能力时返回 `unsupported`，不会发送创建请求。
+  - `createSession({ systemPrompt: "你是项目维护者。" })` 替换基础身份层；`AGENTS.md`、技能目录/已激活技能、记忆、room/LSP 等模块仍按会话能力门控注入。
   - `createSession({ parentAgentsMD: true })` 额外读取工作目录父级（向上到最近的 `.git` 目录）的 `AGENTS.md`，方便单仓里的子项目拿到仓库根约定；会话级创建期覆盖，默认 `false`。旧运行时未声明 `parent_agents_md` 能力时返回 `unsupported`。
 - **消息与回合**：`sendMessage` / `run` / `runStructured` / `cancel` / `softInterrupt`
 - **模型与运行时**：`listModels` / `setModel` / `getRuntimeInfo` / `setReasoningEffort`

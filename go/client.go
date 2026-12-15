@@ -1,10 +1,13 @@
 package zuno
 
 import (
+	"os"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,6 +20,9 @@ const (
 	DefaultAcceptTimeout  = 10 * time.Second
 )
 
+// LogFunc 是可选调试日志钩子。默认不应输出敏感信息。
+type LogFunc func(format string, args ...any)
+
 // ConnectOptions 描述一次 Connect 的参数。
 type ConnectOptions struct {
 	// SocketPath 缺省取解析出的 harness API socket 路径。
@@ -27,6 +33,10 @@ type ConnectOptions struct {
 	Conn io.ReadWriteCloser
 	// RequestTimeout 是请求多久没有回复就失败。0 表示关闭超时。
 	RequestTimeout time.Duration
+	// Debug 开启 SDK 调试日志（默认关闭）。
+	Debug bool
+	// Logf 接收调试日志；为空时 Debug=true 会回退到 log.Printf。
+	Logf LogFunc
 }
 
 // Connect 连接到本机已在运行的 zuno。
@@ -34,6 +44,16 @@ type ConnectOptions struct {
 // 用于自动化用户自己的 zuno：编辑器插件、状态仪表盘、热键工具。
 // 它共享用户的活跃会话，这里的任何操作在用户的终端中都可见。
 // 要把 zuno 嵌入为引擎，请用 LaunchLauncher。
+func envDebugEnabled() bool {
+	for _, k := range []string{"ZUNO_SDK_DEBUG", "ZUNO_DEBUG", "DEBUG"} {
+		v := strings.TrimSpace(strings.ToLower(os.Getenv(k)))
+		if v == "1" || v == "true" || v == "yes" || v == "on" {
+			return true
+		}
+	}
+	return false
+}
+
 func Connect(ctx context.Context, options ConnectOptions) (*Client, error) {
 	conn := options.Conn
 	socketPath := options.SocketPath
@@ -57,13 +77,15 @@ func Connect(ctx context.Context, options ConnectOptions) (*Client, error) {
 	if timeout == 0 {
 		timeout = DefaultRequestTimeout
 	}
-	client := newClient(conn, timeout, socketPath, clientName)
+	debug := options.Debug || envDebugEnabled()
+	client := newClient(conn, timeout, socketPath, clientName, debug, options.Logf)
 	hello := map[string]any{
 		"req":         "hello",
 		"min_version": APIVersionMajor,
 		"max_version": APIVersionMajor,
 		"client":      clientName,
 	}
+	client.debugf("connect: socket=%s client=%s timeout=%s debug=%v", socketPath, clientName, timeout, debug)
 	frame, err := client.request(ctx, hello)
 	if err != nil {
 		client.Close()
@@ -77,6 +99,7 @@ func Connect(ctx context.Context, options ConnectOptions) (*Client, error) {
 	if raw := frame.Raw("capabilities"); !isNilJSON(raw) {
 		_ = json.Unmarshal(raw, &client.capabilities)
 	}
+	client.debugf("connected: server=%s capabilities=%v", client.server, client.capabilities)
 	return client, nil
 }
 
@@ -98,6 +121,8 @@ type Client struct {
 	requestTimeout time.Duration
 	server         string
 	capabilities   []string
+	debug          bool
+	logf           LogFunc
 
 	pendingMu sync.Mutex
 	pending   map[int]chan pendingReply
@@ -116,12 +141,17 @@ type Client struct {
 	instance *LaunchedInstance
 }
 
-func newClient(conn io.ReadWriteCloser, timeout time.Duration, socketPath, clientName string) *Client {
+func newClient(conn io.ReadWriteCloser, timeout time.Duration, socketPath, clientName string, debug bool, logf LogFunc) *Client {
+	if debug && logf == nil {
+		logf = log.Printf
+	}
 	c := &Client{
 		conn:           conn,
 		socketPath:     socketPath,
 		clientName:     clientName,
 		requestTimeout: timeout,
+		debug:          debug,
+		logf:           logf,
 		pending:        map[int]chan pendingReply{},
 		done:           make(chan struct{}),
 		toolCbs:        newToolCallbacks(),
@@ -135,6 +165,125 @@ func newClient(conn io.ReadWriteCloser, timeout time.Duration, socketPath, clien
 	}
 	go c.readLoop()
 	return c
+}
+
+func (c *Client) debugf(format string, args ...any) {
+	if c == nil || !c.debug || c.logf == nil {
+		return
+	}
+	c.logf("zuno-sdk: "+format, args...)
+}
+
+func truncateDebug(s string, max int) string {
+	if max <= 0 || len(s) <= max {
+		return s
+	}
+	return s[:max] + fmt.Sprintf("...(truncated,len=%d)", len(s))
+}
+
+func summarizeDebugValue(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Sprintf("%T", v)
+	}
+	return truncateDebug(string(b), 4096)
+}
+
+func summarizeDebugPayloadForLog(body map[string]any) string {
+	if body == nil {
+		return "<nil>"
+	}
+	v := redactDebugMap(body)
+	// 图片 base64 可能非常大：仅保留元信息，避免刷屏/内存膨胀。
+	if imgs, ok := v["images"].([]any); ok {
+		slim := make([]any, 0, len(imgs))
+		for _, it := range imgs {
+			switch x := it.(type) {
+			case []any:
+				if len(x) == 2 {
+					mt, _ := x[0].(string)
+					data, _ := x[1].(string)
+					slim = append(slim, map[string]any{"media_type": mt, "base64_len": len(data)})
+					continue
+				}
+			case map[string]any:
+				mt, _ := x["media_type"].(string)
+				data, _ := x["data"].(string)
+				slim = append(slim, map[string]any{"media_type": mt, "base64_len": len(data)})
+				continue
+			}
+			slim = append(slim, fmt.Sprintf("%T", it))
+		}
+		v["images"] = slim
+	}
+	// provider_channel.api_key 已被 redacted；这里再保险处理字符串 token 样式。
+	b, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Sprintf("%T", v)
+	}
+	return string(b)
+}
+
+func redactDebugMap(body map[string]any) map[string]any {
+	if body == nil {
+		return nil
+	}
+	out := deepCopyMap(body)
+	redactDebugValue(out)
+	return out
+}
+
+func redactDebugValue(v any) {
+	switch x := v.(type) {
+	case map[string]any:
+		for k, vv := range x {
+			lk := strings.ToLower(k)
+			if strings.Contains(lk, "api_key") || strings.Contains(lk, "apikey") || strings.Contains(lk, "token") || strings.Contains(lk, "secret") || strings.Contains(lk, "password") || strings.Contains(lk, "authorization") {
+				x[k] = "<redacted>"
+				continue
+			}
+			redactDebugValue(vv)
+		}
+	case []any:
+		for i := range x {
+			redactDebugValue(x[i])
+		}
+	}
+}
+
+func (c *Client) debugEvent(kind string, replyTo int, event Event) {
+	if c == nil || !c.debug || c.logf == nil {
+		return
+	}
+	switch event.Kind {
+	case "text_delta":
+		c.debugf("%s: ev=%s session=%s reply_to=%d message_id=%s text=%q", kind, event.Kind, event.SessionID, replyTo, event.Str("message_id"), truncateDebug(event.Str("text"), 200))
+	case "reasoning_delta":
+		c.debugf("%s: ev=%s session=%s reply_to=%d text=%q", kind, event.Kind, event.SessionID, replyTo, truncateDebug(event.Str("text"), 200))
+	case "tool_call":
+		c.debugf("%s: ev=%s session=%s reply_to=%d call_id=%s name=%s input=%s", kind, event.Kind, event.SessionID, replyTo, event.Str("call_id"), event.Str("name"), truncateDebug(string(event.Raw("input")), 4096))
+	case "tool_done":
+		c.debugf("%s: ev=%s session=%s reply_to=%d call_id=%s name=%s error=%q output=%s", kind, event.Kind, event.SessionID, replyTo, event.Str("call_id"), event.Str("name"), event.Str("error"), truncateDebug(event.Str("output"), 4096))
+	case "turn_stopped":
+		c.debugf("%s: ev=%s session=%s reply_to=%d reason=%s message=%q", kind, event.Kind, event.SessionID, replyTo, event.Str("reason"), truncateDebug(event.Str("message"), 500))
+	case "turn_done", "message_accepted":
+		c.debugf("%s: ev=%s session=%s reply_to=%d", kind, event.Kind, event.SessionID, replyTo)
+	case "token_usage":
+		c.debugf("%s: ev=%s session=%s reply_to=%d input=%d output=%d cache_read_input=%d", kind, event.Kind, event.SessionID, replyTo, event.Int("input"), event.Int("output"), event.Int("cache_read_input"))
+	case "error":
+		c.debugf("%s: ev=%s session=%s reply_to=%d code=%s message=%q", kind, event.Kind, event.SessionID, replyTo, event.Str("code"), truncateDebug(event.Str("message"), 1000))
+	default:
+		// 未知事件也打印脱敏后的原始帧，便于接入未来的 llm request/response dump 事件。
+		raw := string(event.raw)
+		var v any
+		if err := json.Unmarshal(event.raw, &v); err == nil {
+			redactDebugValue(v)
+			if b, err2 := json.Marshal(v); err2 == nil {
+				raw = string(b)
+			}
+		}
+		c.debugf("%s: ev=%s session=%s reply_to=%d raw=%s", kind, event.Kind, event.SessionID, replyTo, truncateDebug(raw, 8192))
+	}
 }
 
 // readLoop 从连接读取行并分发。
@@ -176,7 +325,8 @@ func (c *Client) dispatch(line []byte) {
 	if sid := root.Get("session_id"); sid.Exists() {
 		event.SessionID = sid.String()
 	}
-	if replyTo := root.Get("reply_to").Int(); replyTo > 0 {
+	replyTo := root.Get("reply_to").Int()
+	if replyTo > 0 {
 		c.pendingMu.Lock()
 		waiter, ok := c.pending[replyTo]
 		if ok {
@@ -184,10 +334,12 @@ func (c *Client) dispatch(line []byte) {
 		}
 		c.pendingMu.Unlock()
 		if ok {
+			c.debugEvent("reply", replyTo, event)
 			waiter <- pendingReply{event: event}
 			return
 		}
 	}
+	c.debugEvent("event", 0, event)
 	// 每个连接只能附着一个会话。切换后旧会话的回调不能存活。
 	if ev == "attached" || ev == "session_forked" {
 		c.toolCbs.close()
@@ -246,6 +398,9 @@ func (c *Client) request(ctx context.Context, body map[string]any) (Event, error
 
 	body["v"] = APIVersionMajor
 	body["id"] = id
+	if c.debug {
+		c.debugf("request -> daemon: %s", summarizeDebugPayloadForLog(body))
+	}
 	frame, err := encodeFrame(body)
 	if err == nil {
 		_, err = c.conn.Write(frame)
@@ -324,6 +479,9 @@ func (c *Client) notify(body map[string]any) error {
 	c.nextID++
 	body["v"] = APIVersionMajor
 	body["id"] = c.nextID
+	if c.debug {
+		c.debugf("notify -> daemon: %s", summarizeDebugPayloadForLog(body))
+	}
 	c.pendingMu.Unlock()
 	frame, err := encodeFrame(body)
 	if err != nil {

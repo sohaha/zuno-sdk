@@ -146,14 +146,12 @@ export interface CreateSessionOptions {
   filesystem?: import("../protocol/filesystem-policy.js").FilesystemPolicy;
   workingDir?: string;
   /**
-   * 替换整个组装好的系统提示词，而不只是其中的基础文本部分。
-   * 默认指令和组装得到的指令/上下文追加内容不会再附加。
+   * 替换整个组装好的系统提示词的基础身份层。
+   * 身份层被替换后，AGENTS.md、技能目录等模块仍按会话能力门控注入。
    * 创建后不可变，并由运行时持久化以便恢复。
    * 省略则走正常的提示词组装；空字符串表示显式覆盖为无文本。
    */
   systemPrompt?: string;
-  /** 替换整组基础提示模块，保留 AGENTS.md、技能等上下文。不能为空白，也不能与 systemPrompt 同时设置。 */
-  basePrompt?: string;
   /** 额外读取工作目录父级（向上到最近的 `.git` 目录）的 `AGENTS.md`。
    * 会话级、不写全局配置；false 保持只读当前目录的原有行为。
    * 旧运行时不支持 `parent_agents_md` 能力时抛出 `unsupported`。 */
@@ -376,16 +374,8 @@ export class ZunoClient extends ClientCore {
   }
 
   async createSession(options?: string | CreateSessionOptions): Promise<SessionInfo> {
-    const { workingDir, systemPrompt, basePrompt, parentAgentsMD, providerChannel, model, disableBuiltinSkills, disableGlobalSkills, globalSkillsMode, role, tools, filesystem, disabledTools, roleNonInheritable } =
+    const { workingDir, systemPrompt, parentAgentsMD, providerChannel, model, disableBuiltinSkills, disableGlobalSkills, globalSkillsMode, role, tools, filesystem, disabledTools, roleNonInheritable } =
       typeof options === "string" ? { workingDir: options } : (options ?? {});
-    if (basePrompt !== undefined) {
-      if (systemPrompt !== undefined || typeof basePrompt !== "string" || !basePrompt.trim()) {
-        throw new HarnessError("invalid_option", "basePrompt 必须是非空白字符串，也不能与 systemPrompt 同时设置");
-      }
-      if (!this.supports("base_prompt")) {
-        throw new HarnessError("unsupported", "此运行时不支持 base_prompt，请更新 daemon 和 API bridge");
-      }
-    }
     if (filesystem !== undefined && !this.supports("filesystem_policy")) {
       throw new HarnessError("unsupported", "此运行时不支持 filesystem_policy，请更新 daemon 和 API bridge");
     }
@@ -402,7 +392,6 @@ export class ZunoClient extends ClientCore {
         ...(filesystem !== undefined && { filesystem: filesystemPolicyWire(filesystem) }),
         working_dir: workingDir,
         system_prompt: systemPrompt,
-        base_prompt: basePrompt,
         ...(parentAgentsMD !== undefined && parentAgentsMD && { parent_agents_md: true }),
         ...(providerChannel !== undefined && { provider_channel: providerChannel }),
         ...(model !== undefined && { model }),

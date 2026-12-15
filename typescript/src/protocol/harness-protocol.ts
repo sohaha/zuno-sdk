@@ -219,7 +219,6 @@ export type ApiRequest =
       filesystem?: { read_roots: string[] };
       working_dir?: string;
       system_prompt?: string;
-      base_prompt?: string;
       provider_channel?: ProviderChannelSpec;
       disable_builtin_skills?: boolean;
       disable_global_skills?: boolean;

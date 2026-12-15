@@ -16,20 +16,18 @@ SDK 在带策略创建前检查 `filesystem_policy` 能力，旧运行时不支�
 | TypeScript / Node.js | [`typescript/`](./typescript/) | `@sohaha/zuno-sdk` |
 | Go | [`go/`](./go/) | `github.com/sohaha/zuno-sdk-go` |
 
-## 创建会话时替换基础提示词
+## 创建会话时替换基础身份提示词
 
-`basePrompt`（Go：`BasePrompt`，协议：`base_prompt`）替换整组基础提示模块，仍按会话配置加入 `AGENTS.md`、技能等上下文。若要替换最终组装好的完整提示词，改用 `systemPrompt`（Go：`SystemPrompt`）。两者都不传则沿用默认组装。
+`systemPrompt`（Go：`SystemPrompt`，协议：`system_prompt`）替换基础身份层（默认身份提示词）。替换后仍会按会话能力门控继续注入 `AGENTS.md`、技能目录/已激活技能、记忆、room/LSP 等模块。省略则沿用默认身份层。
 
 ```ts
-const session = await client.createSession({ basePrompt: "你是项目维护者。" });
+const session = await client.createSession({ systemPrompt: "你是项目维护者。" });
 ```
 
 ```go
 prompt := "你是项目维护者。"
-session, err := client.CreateSession(ctx, zuno.CreateSessionOptions{BasePrompt: &prompt})
+session, err := client.CreateSession(ctx, zuno.CreateSessionOptions{SystemPrompt: &prompt})
 ```
-
-基础提示词为空字符串、纯空白或同时设置了完整提示词（即使后者为空）时，SDK 返回 `invalid_option`。运行时未声明 `base_prompt` 能力时返回 `unsupported`。这两种情况都不会发送创建请求。
 
 ## 创建会话时读取父目录 AGENTS.md
 
