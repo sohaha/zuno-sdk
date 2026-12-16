@@ -34,6 +34,7 @@ import {
   type ModelRouteInfo,
   type PermissionDecision,
   type ProviderChannelSpec,
+  type SessionInlineSkill,
   type RenderedImage,
   type RuntimeCommand,
   type ServerFrame,
@@ -175,6 +176,8 @@ export interface CreateSessionOptions {
    * `on` 加载全部机器级技能；`only` 仅保留 `~/.zuno/skills`；
    * `off` 禁用全部机器级全局技能。优先级高于 `disableGlobalSkills`。 */
   globalSkillsMode?: GlobalSkillsMode;
+  /** 创建期注入的内联技能包（不落盘）。同名覆盖，global off 时仍生效。 */
+  sessionInlineSkills?: SessionInlineSkill[];
   /** 兼容的创建期禁用全局技能布尔：仅当 `globalSkillsMode` 未设置（默认
    * `on`）时生效，等价于 `globalSkillsMode: "off"`。 */
   disableGlobalSkills?: boolean;
@@ -379,7 +382,7 @@ export class ZunoClient extends ClientCore {
   }
 
   async createSession(options?: string | CreateSessionOptions): Promise<SessionInfo> {
-    const { workingDir, systemPrompt, parentAgentsMD, providerChannel, model, disableBuiltinSkills, disableGlobalSkills, globalSkillsMode, role, tools, filesystem, disabledTools, roleNonInheritable } =
+    const { workingDir, systemPrompt, parentAgentsMD, providerChannel, model, disableBuiltinSkills, disableGlobalSkills, globalSkillsMode, sessionInlineSkills, role, tools, filesystem, disabledTools, roleNonInheritable } =
       typeof options === "string" ? { workingDir: options } : (options ?? {});
     if (filesystem !== undefined && !this.supports("filesystem_policy")) {
       throw new HarnessError("unsupported", "此运行时不支持 filesystem_policy，请更新 daemon 和 API bridge");
@@ -403,6 +406,7 @@ export class ZunoClient extends ClientCore {
         ...(disableBuiltinSkills !== undefined && disableBuiltinSkills && { disable_builtin_skills: true }),
         ...(disableGlobalSkills !== undefined && disableGlobalSkills && globalSkillsMode === undefined && { disable_global_skills: true }),
         ...(globalSkillsMode !== undefined && { global_skills_mode: globalSkillsMode }),
+        ...(sessionInlineSkills !== undefined && sessionInlineSkills.length > 0 && { session_inline_skills: sessionInlineSkills }),
         ...(disabledTools !== undefined && disabledTools.length > 0 && { disabled_tools: disabledTools }),
         ...(roleNonInheritable !== undefined && roleNonInheritable && { role_non_inheritable: true }),
         ...(role !== undefined && { role }),

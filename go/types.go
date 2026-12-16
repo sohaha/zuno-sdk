@@ -181,6 +181,20 @@ type ProviderChannelSpec struct {
 	DefaultModel string `json:"default_model,omitempty"`
 }
 
+// SessionInlineSkillFile 是创建期注入的内联技能文件。
+type SessionInlineSkillFile struct {
+	// Path 是相对于技能根目录的路径，例如 SKILL.md 或 references/faq.md。
+	Path string `json:"path"`
+	// Content 是 UTF-8 文本内容。
+	Content string `json:"content"`
+}
+
+// SessionInlineSkill 是创建期注入的完整技能包（不落盘）。
+type SessionInlineSkill struct {
+	// Files 必须包含 SKILL.md。
+	Files []SessionInlineSkillFile `json:"files"`
+}
+
 // SessionToolDefinition 是暴露给模型的工具定义。
 type SessionToolDefinition struct {
 	Name        string         `json:"name"`

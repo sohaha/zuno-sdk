@@ -65,6 +65,20 @@ export interface ProviderChannelSpec {
   default_model?: string;
 }
 
+/** 会话创建期注入的内联技能文件。 */
+export interface SessionInlineSkillFile {
+  /** 相对于技能根目录的路径，例如 `SKILL.md` 或 `references/faq.md`。 */
+  path: string;
+  /** UTF-8 文本内容。 */
+  content: string;
+}
+
+/** 会话创建期注入的完整技能包（不落盘）。 */
+export interface SessionInlineSkill {
+  /** 技能包文件列表，必须包含 `SKILL.md`。 */
+  files: SessionInlineSkillFile[];
+}
+
 /** 内建文件工具的累计改动，不是工作区净 diff。 */
 export interface SessionEditStats {
   added: number;
@@ -224,6 +238,8 @@ export type ApiRequest =
       disable_builtin_skills?: boolean;
       disable_global_skills?: boolean;
       global_skills_mode?: GlobalSkillsMode;
+      /** 创建期注入的内联技能包（不落盘）。同名覆盖，global off 时仍生效。 */
+      session_inline_skills?: SessionInlineSkill[];
       disabled_tools?: string[];
       role_non_inheritable?: boolean;
       role?: string;

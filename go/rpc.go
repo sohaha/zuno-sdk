@@ -117,6 +117,9 @@ type CreateSessionOptions struct {
 	// 直接随创建请求生效，优先级高于 DisableGlobalSkills。
 	// 可选值：on / only / off。
 	GlobalSkillsMode GlobalSkillsMode
+	// SessionInlineSkills 创建期注入的内联技能包（不落盘）。同名覆盖，
+	// global off 时仍生效。
+	SessionInlineSkills []SessionInlineSkill `json:"session_inline_skills,omitempty"`
 	// DisabledTools 创建期额外禁用的工具名。会话级、不写配置，子代理不继承。
 	DisabledTools []string
 	// RoleNonInheritable 创建期角色不可被派生 agent 继承（渠道启动的会话为 true）。
@@ -186,6 +189,9 @@ func (c *Client) CreateSession(ctx context.Context, opts CreateSessionOptions) (
 	}
 	if disableGlobalSkills {
 		body["disable_global_skills"] = true
+	}
+	if len(opts.SessionInlineSkills) > 0 {
+		body["session_inline_skills"] = opts.SessionInlineSkills
 	}
 	if len(opts.DisabledTools) > 0 {
 		body["disabled_tools"] = opts.DisabledTools
