@@ -7,6 +7,11 @@ import { apiSocketPath, transportEndpoint } from "../transport/socket-endpoint.j
 import { launchInstance, type LaunchOptions, type OwnedInstance } from "../runtime/instance-launch.js";
 import { HarnessError } from "../utils/harness-error.js";
 import { prepareTools, type SessionToolsOptions, type ToolResult } from "../session/tool-callbacks.js";
+import {
+  runTurn,
+  type TurnPort,
+  type TurnResult,
+} from "../session/turn-runner.js";
 import { ClientCore, type Transport } from "./connection-core.js";
 import { globalEvents, type ChildHandle, type GlobalEventsOptions } from "../session/global-event-stream.js";
 import {
@@ -37,11 +42,11 @@ import {
   type TextMatch,
   type TodoSnapshot,
   type TodoEffects,
-  type TurnStopReason,
 } from "../protocol/harness-protocol.js";
 
 export type { Transport } from "./connection-core.js";
 export type { GlobalEventsOptions } from "../session/global-event-stream.js";
+export type { AssistantTextMessage, TurnResult } from "../session/turn-runner.js";
 
 export interface RuntimeInfo {
   server: string;
@@ -1037,90 +1042,20 @@ export class ZunoClient extends ClientCore {
     content: string,
     options: RunOptions = {},
   ): Promise<TurnResult> {
-    const stream = this.events(sessionId);
-    await this.sendMessage(sessionId, content, options.images ?? []);
-    const result: TurnResult = {
-      text: "", finalText: "", messages: [], reasoning: "", toolCalls: [], usage: undefined,
+    return runTurn(
+      this.turnPort(),
+      { sessionId, content, images: options.images },
+      { onEvent: options.onEvent, autoApprove: options.autoApprove },
+    );
+  }
+
+  private turnPort(): TurnPort {
+    return {
+      events: (sessionId) => this.events(sessionId),
+      sendMessage: (sessionId, content, images) => this.sendMessage(sessionId, content, { images }),
+      approvePermission: (sessionId, requestId) =>
+        this.respondToPermission(sessionId, requestId, "allow"),
     };
-    const parts: AssistantTextMessage[] = [];
-    const messagesById = new Map<string, AssistantTextMessage>();
-    const completed = new Set<AssistantTextMessage>();
-    const messageFor = (id?: string): AssistantTextMessage => {
-      const key = id ?? "";
-      let message = messagesById.get(key);
-      if (!message) {
-        message = { text: "", ...(id === undefined ? {} : { messageId: id }) };
-        messagesById.set(key, message);
-        parts.push(message);
-      }
-      return message;
-    };
-    const finish = (): TurnResult => {
-      result.messages = parts.filter((message) => completed.has(message) && message.text.length > 0);
-      // 旧版 bridge 没有 text_done。不要根据推理或工具调用猜边界：
-      // 保持历史上的整回合结果。
-      result.finalText = result.messages.at(-1)?.text ?? result.text;
-      return result;
-    };
-    for await (const event of stream) {
-      options.onEvent?.(event);
-      switch (event.ev) {
-        // 这里没有任何强转：事件联合按 `ev` 收窄。这正是把未知类型的
-        // 兜底成员挡在 `ApiEvent` 之外的目的，也是让被改名的协议字段
-        // 无法通过编译的原因。
-        case "text_delta":
-          result.text += event.text;
-          messageFor(event.message_id).text += event.text;
-          break;
-        case "text_replace":
-          messageFor(event.message_id).text = event.text;
-          result.text = parts.map((message) => message.text).join("");
-          break;
-        case "text_done": {
-          const key = event.message_id ?? "";
-          const message = messagesById.get(key);
-          if (message) completed.add(message);
-          // 无 id 的分帧仍会分隔连续的消息。带 key 的消息保留可寻址
-          // 能力，供完成之后的权威更正使用。
-          if (event.message_id === undefined) messagesById.delete(key);
-          break;
-        }
-        case "reasoning_delta":
-          result.reasoning += event.text;
-          break;
-        case "tool_done":
-          result.toolCalls.push({
-            callId: event.call_id,
-            name: event.name,
-            output: event.output,
-            error: event.error,
-          });
-          break;
-        case "token_usage":
-          result.usage = {
-            input: event.input,
-            output: event.output,
-            cacheReadInput: event.cache_read_input,
-          };
-          break;
-        case "permission_request":
-          if (options.autoApprove) {
-            await this.respondToPermission(sessionId, event.request_id, "allow");
-          }
-          break;
-        case "turn_stopped":
-          result.stopReason = event.reason;
-          result.stopMessage = event.message;
-          break;
-        case "turn_done":
-          await stream.return?.(undefined as never);
-          return finish();
-        case "error":
-          await stream.return?.(undefined as never);
-          throw new HarnessError(event.code ?? "internal", event.message ?? "harness 错误");
-      }
-    }
-    return finish();
   }
 
   /**
@@ -1182,27 +1117,6 @@ export class ZunoClient extends ClientCore {
     void this.closeConnection();
     return instance ? instance.shutdown() : Promise.resolve();
   }
-}
-
-export interface TurnResult {
-  /** 自然完成时不存在。失败仍会在 onEvent 之后抛出。 */
-  stopReason?: TurnStopReason;
-  stopMessage?: string;
-  /** 回合内全部助手文本 delta，包括过程叙述。 */
-  text: string;
-  /** 最后一条已完成的助手消息；旧版 bridge 上为整回合文本。 */
-  finalText: string;
-  /** 已完成的文本消息。bridge 不支持分帧时为空。 */
-  messages: AssistantTextMessage[];
-  reasoning: string;
-  toolCalls: Array<{ callId: string; name: string; output: string; error?: string }>;
-  usage?: { input: number; output: number; cacheReadInput?: number };
-}
-
-export interface AssistantTextMessage {
-  /** 流内关联 id，不是持久化的历史消息 id。 */
-  messageId?: string;
-  text: string;
 }
 
 export interface StructuredTurnResult<T> extends TurnResult {
