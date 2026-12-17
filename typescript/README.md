@@ -64,6 +64,26 @@ console.log(turn.text);
 client.close();
 ```
 
+## 命令执行沙盒
+
+`launch()` 启动私有实例时可开启可选的 OS 级命令执行沙盒，限制 agent 生成的 shell 命令：写操作仅限工作目录/临时目录，拒绝读取 `~/.ssh`、`~/.aws`、`~/.gnupg` 等敏感目录，并可限制网络。默认关闭。
+
+```ts
+const client = await ZunoClient.launch({
+  bashSandbox: {
+    mode: "enforce",
+    network: "allowlist",
+    allowDomains: ["github.com", "crates.io", "*.rust-lang.org"],
+  },
+});
+```
+
+- `mode`：`off`（默认）不启用；`enforce` 启用，后端不可用或策略非法时报错不执行（fail-closed）。
+- `network`：`allow_all`（默认）不限制；`off` 完全断网；`allowlist` 仅允许通过本地代理访问 `allowDomains` 中的域名。
+- `allowDomains`：`network = "allowlist"` 时必填；支持 `example.com`、`.example.com`、`*.example.com`，匹配忽略端口。
+
+选项会映射为 `ZUNO_BASH_SANDBOX`、`ZUNO_BASH_SANDBOX_NET`、`ZUNO_BASH_SANDBOX_ALLOW_DOMAINS` 环境变量，显式 `env` 中的同名变量优先级更高。支持 macOS、Linux、Windows；Windows 下 `network = "allowlist"` 仍 fail-closed。只对 `launch()` 启动的私有实例生效，`connect()` 场景需在目标 zuno 的配置里启用。
+
 ## 事件流
 
 ```ts

@@ -70,6 +70,26 @@ defer client.Close()
 
 可通过 `ZUNO_API_SOCKET` 覆盖 API socket 路径。
 
+## 命令执行沙盒
+
+`LaunchAndConnect` / `Launch` 启动私有实例时可开启可选的 OS 级命令执行沙盒，限制 agent 生成的 shell 命令：写操作仅限工作目录/临时目录，拒绝读取 `~/.ssh`、`~/.aws`、`~/.gnupg` 等敏感目录，并可限制网络。默认关闭。
+
+```go
+client, err := zuno.LaunchAndConnect(ctx, zuno.LaunchOptions{
+    BashSandbox: &zuno.BashSandboxOptions{
+        Mode:         "enforce",
+        Network:      zuno.BashSandboxNetworkAllowlist,
+        AllowDomains: []string{"github.com", "crates.io", "*.rust-lang.org"},
+    },
+}, zuno.ConnectOptions{})
+```
+
+- `Mode`：`"off"`（默认）不启用；`"enforce"` 启用，后端不可用或策略非法时报错不执行（fail-closed）。
+- `Network`：`BashSandboxNetworkAllowAll`（默认）不限制；`BashSandboxNetworkOff` 完全断网；`BashSandboxNetworkAllowlist` 仅允许通过本地代理访问 `AllowDomains` 中的域名。
+- `AllowDomains`：`Network` 为 `allowlist` 时必填；支持 `example.com`、`.example.com`、`*.example.com`，匹配忽略端口。
+
+选项会映射为 `ZUNO_BASH_SANDBOX`、`ZUNO_BASH_SANDBOX_NET`、`ZUNO_BASH_SANDBOX_ALLOW_DOMAINS` 环境变量，显式 `Env` 中的同名变量优先级更高。支持 macOS、Linux、Windows；Windows 下 `network = "allowlist"` 仍 fail-closed。只对私有实例生效，`Connect` 场景需在目标 zuno 的配置里启用。
+
 ## 事件流
 
 ```go
@@ -139,6 +159,9 @@ fmt.Println(res.Data)
 | `ZUNO_BINARY` | 指定 zuno 可执行文件 |
 | `ZUNO_RELEASE_BASE` | 覆盖发布服务器基地址 |
 | `ZUNO_VERSION` | 锁定下载的版本 |
+| `ZUNO_BASH_SANDBOX` | 命令执行沙盒模式（`off` / `enforce`），等价于 `BashSandbox.Mode` |
+| `ZUNO_BASH_SANDBOX_NET` | 沙盒网络策略（`allow_all` / `off` / `allowlist`），等价于 `BashSandbox.Network` |
+| `ZUNO_BASH_SANDBOX_ALLOW_DOMAINS` | 逗号分隔的域名列表，`allowlist` 模式必填 |
 
 ## 开发
 

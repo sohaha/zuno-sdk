@@ -103,6 +103,40 @@ fmt.Println(turn.FinalText)
 
 详见 [`go/README.md`](./go/README.md)。
 
+## 命令执行沙盒
+
+启动私有实例时可开启可选的 OS 级命令执行沙盒，限制 agent 生成的 shell 命令：写操作仅限工作目录/临时目录，拒绝读取 `~/.ssh`、`~/.aws`、`~/.gnupg` 等敏感目录，并可限制网络。默认关闭（`off`），行为与历史一致。
+
+| 选项 | TypeScript | Go | 说明 |
+| --- | --- | --- | --- |
+| 模式 | `bashSandbox.mode` | `BashSandbox.Mode` | `off`（默认）不启用；`enforce` 启用，后端不可用或策略非法时报错不执行（fail-closed） |
+| 网络 | `bashSandbox.network` | `BashSandbox.Network` | `allow_all`（默认）不限制；`off` 完全断网；`allowlist` 仅允许 `allowDomains` 中的域名 |
+| 域名 | `bashSandbox.allowDomains` | `BashSandbox.AllowDomains` | `network = allowlist` 时必填，支持 `example.com`、`.example.com`、`*.example.com`，匹配忽略端口 |
+
+SDK 会把选项映射为 `ZUNO_BASH_SANDBOX`、`ZUNO_BASH_SANDBOX_NET`、`ZUNO_BASH_SANDBOX_ALLOW_DOMAINS` 环境变量；显式传入的 `env` / `Env` 中同名变量优先。平台支持：macOS（sandbox-exec）、Linux（landlock + seccomp）、Windows（AppContainer + Job Object）；Windows 下 `network = allowlist` 仍 fail-closed。
+
+该选项只对 SDK 启动的私有实例生效；`connect` 到已有 zuno 时需在目标 zuno 的 `config.toml` 或环境变量里配置。
+
+```ts
+const client = await ZunoClient.launch({
+  bashSandbox: {
+    mode: "enforce",
+    network: "allowlist",
+    allowDomains: ["github.com", "crates.io"],
+  },
+});
+```
+
+```go
+client, err := zuno.LaunchAndConnect(ctx, zuno.LaunchOptions{
+	BashSandbox: &zuno.BashSandboxOptions{
+		Mode:         "enforce",
+		Network:      zuno.BashSandboxNetworkAllowlist,
+		AllowDomains: []string{"github.com", "crates.io"},
+	},
+}, zuno.ConnectOptions{})
+```
+
 ## 说明
 
 - SDK 可按需下载并缓存对应平台的 zuno 运行时，也支持指定本地可执行文件或使用 `PATH` 中的 `zuno`。
