@@ -23,6 +23,8 @@ export {
   userAppConfigDir,
 } from "./runtime/instance-launch.js";
 export type {
+  BashSandboxNetwork,
+  BashSandboxOptions,
   LaunchOptions,
   LaunchedInstance,
   OwnedInstance,

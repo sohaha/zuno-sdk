@@ -107,6 +107,28 @@ const (
 	BinaryUpdateLatest BinaryUpdatePolicy = "latest"
 )
 
+// BashSandboxNetwork 是命令执行沙盒网络策略。
+type BashSandboxNetwork string
+
+const (
+	// BashSandboxNetworkAllowAll 不限制网络（默认）。
+	BashSandboxNetworkAllowAll BashSandboxNetwork = "allow_all"
+	// BashSandboxNetworkOff 完全断网（本机 unix socket 除外）。
+	BashSandboxNetworkOff BashSandboxNetwork = "off"
+	// BashSandboxNetworkAllowlist 仅允许通过本地代理访问 AllowDomains 中的域名。
+	BashSandboxNetworkAllowlist BashSandboxNetwork = "allowlist"
+)
+
+// BashSandboxOptions 是命令执行沙盒配置（默认关闭）。
+type BashSandboxOptions struct {
+	// Mode: "off"（默认）不启用；"enforce" 启用并在后端不可用时 fail-closed。
+	Mode string `json:"mode,omitempty"`
+	// Network 网络策略。
+	Network BashSandboxNetwork `json:"network,omitempty"`
+	// AllowDomains 在 Network=allowlist 时允许的域名（支持 example.com / .example.com / *.example.com）。
+	AllowDomains []string `json:"allow_domains,omitempty"`
+}
+
 // LaunchOptions 描述启动私有实例的参数。
 type LaunchOptions struct {
 	// Filesystem daemon 只读目录上限，优先于 Env 中的策略。
@@ -149,6 +171,9 @@ type LaunchOptions struct {
 	// SwarmModel 是派生 swarm worker 的默认模型，除非每次派生时单独覆盖。
 	// 用 "inherit" 表示沿用协调者的模型和鉴权路由。
 	SwarmModel string
+	// BashSandbox 是命令执行沙盒配置（默认关闭）。会映射到 ZUNO_BASH_SANDBOX* 环境变量。
+	// 显式 Env 中的同名变量优先级更高。
+	BashSandbox *BashSandboxOptions
 	// WakeMode 决定由谁执行自主唤醒请求。
 	WakeMode WakeMode
 	// StartupTimeout 是等待 socket 出现的时间。默认 30s。
@@ -193,7 +218,7 @@ func Launch(ctx context.Context, options LaunchOptions) (*LaunchedInstance, erro
 	if binary == "" {
 		var err error
 		binary, err = EnsureZunoBinaryWithOptions(ctx, EnsureBinaryOptions{
-			BinaryUpdate: options.BinaryUpdate,
+			BinaryUpdate:       options.BinaryUpdate,
 			PreferGlobalBinary: options.PreferGlobalBinary,
 		})
 		if err != nil {
@@ -254,6 +279,17 @@ func Launch(ctx context.Context, options LaunchOptions) (*LaunchedInstance, erro
 	}
 	if options.WakeMode != "" {
 		setEnv("ZUNO_WAKE_MODE", string(options.WakeMode))
+	}
+	if options.BashSandbox != nil {
+		if options.BashSandbox.Mode != "" {
+			setEnv("ZUNO_BASH_SANDBOX", options.BashSandbox.Mode)
+		}
+		if options.BashSandbox.Network != "" {
+			setEnv("ZUNO_BASH_SANDBOX_NET", string(options.BashSandbox.Network))
+		}
+		if len(options.BashSandbox.AllowDomains) > 0 {
+			setEnv("ZUNO_BASH_SANDBOX_ALLOW_DOMAINS", strings.Join(options.BashSandbox.AllowDomains, ","))
+		}
 	}
 	for k, v := range options.Env {
 		setEnv(k, v)

@@ -208,6 +208,19 @@ export type WakeMode = "internal" | "external"
 
 import { filesystemPolicyWire } from "../protocol/filesystem-policy.js"
 
+/** 命令执行沙盒网络策略。 */
+export type BashSandboxNetwork = "allow_all" | "off" | "allowlist"
+
+/** 命令执行沙盒配置（默认关闭）。 */
+export interface BashSandboxOptions {
+  /** `off`（默认）不启用；`enforce` 启用并在后端不可用时 fail-closed。 */
+  mode?: "off" | "enforce"
+  /** 网络策略。 */
+  network?: BashSandboxNetwork
+  /** `network="allowlist"` 时允许的域名（支持 `example.com` / `.example.com` / `*.example.com`）。 */
+  allowDomains?: string[]
+}
+
 export interface LaunchOptions {
   /** daemon 只读目录上限，优先于 env 中的策略，空列表拒绝全部。 */
   filesystem?: import("../protocol/filesystem-policy.js").FilesystemPolicy
@@ -263,6 +276,11 @@ export interface LaunchOptions {
    * `env.ZUNO_SWARM_MODEL`。
    */
   swarmModel?: string
+  /**
+   * bash 命令执行沙盒（默认关闭）。会映射到 `ZUNO_BASH_SANDBOX*` 环境变量。
+   * 显式 `env` 中的同名变量优先级更高。
+   */
+  bashSandbox?: BashSandboxOptions
   /**
    * 由谁执行自主唤醒请求。此运维级设置优先于 `env.ZUNO_WAKE_MODE`。
    */
@@ -515,6 +533,15 @@ export async function launchInstance(options: LaunchOptions = {}): Promise<Insta
           ? {}
           : { ZUNO_SWARM_MODEL: options.swarmModel }),
         ...(options.wakeMode === undefined ? {} : { ZUNO_WAKE_MODE: options.wakeMode }),
+        ...(options.bashSandbox?.mode === undefined
+          ? {}
+          : { ZUNO_BASH_SANDBOX: options.bashSandbox.mode }),
+        ...(options.bashSandbox?.network === undefined
+          ? {}
+          : { ZUNO_BASH_SANDBOX_NET: options.bashSandbox.network }),
+        ...(options.bashSandbox?.allowDomains && options.bashSandbox.allowDomains.length > 0
+          ? { ZUNO_BASH_SANDBOX_ALLOW_DOMAINS: options.bashSandbox.allowDomains.join(",") }
+          : {}),
       },
       stdio: ["ignore", "ignore", options.inheritStderr ? "inherit" : "pipe"],
       detached: false,
